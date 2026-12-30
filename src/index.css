@@ -1,0 +1,75 @@
+@import "tailwindcss";
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: #1b1650;
+  font-family: "Nunito", "Arial Rounded MT Bold", "Trebuchet MS", system-ui, sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+  touch-action: none;
+}
+
+button {
+  touch-action: manipulation;
+}
+
+.game-font {
+  font-family: "Nunito", "Arial Rounded MT Bold", "Trebuchet MS", system-ui, sans-serif;
+  font-weight: 900;
+}
+
+/* Крупный «марио-подобный» заголовок */
+.title-main {
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  color: #ffd93b;
+  background: linear-gradient(180deg, #fff6a8 0%, #ffd93b 45%, #ff9d1c 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  -webkit-text-stroke: 0.045em #2a1a6e;
+  paint-order: stroke fill;
+  filter: drop-shadow(0 0.06em 0 #2a1a6e) drop-shadow(0 0.16em 0.2em rgba(20, 10, 80, 0.45));
+}
+
+.outlined {
+  text-shadow:
+    -2px -2px 0 #1d1458,
+    2px -2px 0 #1d1458,
+    -2px 2px 0 #1d1458,
+    2px 2px 0 #1d1458,
+    0 3px 0 #1d1458;
+}
+
+@keyframes bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-6px); }
+}
+@keyframes pulse-btn {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+@keyframes blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+@keyframes pop-in {
+  0% { transform: translateY(12px) scale(0.96); opacity: 0; }
+  100% { transform: translateY(0) scale(1); opacity: 1; }
+}
+@keyframes toast-in {
+  0% { transform: translateY(-20px); opacity: 0; }
+  100% { transform: translateY(0); opacity: 1; }
+}
+.anim-bob { animation: bob 1.6s ease-in-out infinite; }
+.anim-pulse { animation: pulse-btn 1.4s ease-in-out infinite; }
+.anim-blink { animation: blink 0.9s steps(1) infinite; }
+.anim-pop { animation: pop-in 0.22s ease-out both; }
+.anim-toast { animation: toast-in 0.3s ease-out both; }
