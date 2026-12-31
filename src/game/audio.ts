@@ -87,6 +87,17 @@ export class GameAudio {
     n.forEach((f, i) => this.tone(f, 0.25, 'triangle', 0.12, undefined, undefined, i * 0.08))
   }
 
+  crate() {
+    this.tone(160, 0.22, 'sawtooth', 0.16, 45)
+    this.tone(620, 0.1, 'square', 0.07, 180)
+    this.tone(300, 0.14, 'triangle', 0.1, 90, undefined, 0.04)
+  }
+  teleport() {
+    this.tone(260, 1.2, 'sawtooth', 0.06, 2600)
+    this.tone(420, 1.2, 'triangle', 0.09, 3400)
+    this.tone(130, 1.2, 'sine', 0.12, 1300)
+  }
+
   private startMusic() {
     if (this.el) return
     const el = new Audio()

@@ -1,7 +1,24 @@
 import * as THREE from 'three'
 import { box, mesh } from './materials'
 
-export type Kind = 'fox' | 'owl' | 'frog' | 'rabbit' | 'bear' | 'cat'
+export type Kind = 'fox' | 'owl' | 'frog' | 'rabbit' | 'bear' | 'cat' | 'dog' | 'mouse'
+
+/** Одежда и перекраска: зверушки с одинаковым видом выглядят по-разному */
+export interface Outfit {
+  /** футболка / свитер */
+  shirt?: number
+  stripe?: number
+  hat?: 'cap' | 'top' | 'chef' | 'sun' | 'party' | 'beret' | 'beanie'
+  hatCol?: number
+  scarf?: number
+  apron?: number
+  bow?: number
+  glasses?: number
+  shades?: boolean
+  /** не надевать «фирменную» одежду вида (шарф лиса, шапку медведя и т.д.) */
+  noBuiltin?: boolean
+  palette?: { body?: number; belly?: number; dark?: number }
+}
 
 export interface AnimalRig {
   root: THREE.Group
@@ -9,6 +26,7 @@ export interface AnimalRig {
   head: THREE.Group
   armL: THREE.Group
   armR: THREE.Group
+  legs: THREE.Group[]
   tail: THREE.Group | null
   kind: Kind
   height: number
@@ -26,7 +44,7 @@ interface Spec {
   torsoW: number
   torsoH: number
   legH: number
-  ears: 'point' | 'long' | 'round' | 'tuft' | 'none'
+  ears: 'point' | 'long' | 'round' | 'tuft' | 'floppy' | 'big' | 'none'
   earCol?: number
   earIn?: number
   tail: 'bushy' | 'ball' | 'long' | 'none'
@@ -72,10 +90,34 @@ const SPECS: Record<Kind, Spec> = {
     ears: 'point', earCol: 0x8f93ad, earIn: 0xffa8c8, tail: 'long', tailCol: 0x8f93ad, tailTip: 0x4a4d68,
     eyes: 'normal', muzzle: { col: 0xe6e8f4, w: 0.3, h: 0.2, d: 0.2 }, nose: 0xff7aa6,
   },
+  dog: {
+    body: 0xc98a4b, belly: 0xfff0d8, dark: 0x3a2414, scale: 1.1,
+    headW: 0.96, headH: 0.74, headD: 0.8, torsoW: 0.66, torsoH: 0.54, legH: 0.38,
+    ears: 'floppy', earCol: 0x6b4423, tail: 'ball', tailCol: 0xc98a4b,
+    eyes: 'normal', muzzle: { col: 0xfff0d8, w: 0.44, h: 0.28, d: 0.36 }, nose: 0x111111,
+  },
+  mouse: {
+    body: 0xb9bdd0, belly: 0xffe6ee, dark: 0x6c6f88, scale: 0.78,
+    headW: 0.84, headH: 0.68, headD: 0.72, torsoW: 0.5, torsoH: 0.48, legH: 0.34,
+    ears: 'big', earCol: 0xb9bdd0, earIn: 0xffa8c8, tail: 'long', tailCol: 0xffb0c8, tailTip: 0xff8fb0,
+    eyes: 'normal', muzzle: { col: 0xffe6ee, w: 0.24, h: 0.18, d: 0.22 }, nose: 0xff6f9a,
+  },
 }
 
-export function createAnimal(kind: Kind): AnimalRig {
-  const s = SPECS[kind]
+export function createAnimal(kind: Kind, o: Outfit = {}): AnimalRig {
+  const base = SPECS[kind]
+  const s: Spec = { ...base }
+  if (o.palette) {
+    if (o.palette.body !== undefined) {
+      s.body = o.palette.body
+      if (base.earCol === base.body) s.earCol = o.palette.body
+      if (base.tailCol === base.body) s.tailCol = o.palette.body
+    }
+    if (o.palette.belly !== undefined) s.belly = o.palette.belly
+    if (o.palette.dark !== undefined) s.dark = o.palette.dark
+  }
+  const builtin = !o.noBuiltin
+  const legs: THREE.Group[] = []
   const root = new THREE.Group()
   const body = new THREE.Group()
   root.add(body)
@@ -87,8 +129,9 @@ export function createAnimal(kind: Kind): AnimalRig {
     box(0.2, s.legH, 0.22, s.body, 0, -s.legH / 2, 0, leg)
     box(0.24, 0.1, 0.34, s.dark, 0, -s.legH + 0.05, 0.06, leg)
     if (kind === 'frog') box(0.34, 0.07, 0.5, s.body, 0, -s.legH + 0.035, 0.15, leg)
-    if (kind === 'rabbit') box(0.26, 0.18, 0.28, 0x2f6fe0, 0, -0.1, 0, leg) // штанины шорт
+    if (kind === 'rabbit' && builtin) box(0.26, 0.18, 0.28, 0x2f6fe0, 0, -0.1, 0, leg) // штанины шорт
     body.add(leg)
+    legs.push(leg)
   }
   // торс
   const ty = s.legH + s.torsoH / 2 - 0.02
@@ -104,7 +147,7 @@ export function createAnimal(kind: Kind): AnimalRig {
     } else {
       box(0.17, 0.38, 0.17, s.body, 0, -0.17, 0, g)
       box(0.19, 0.12, 0.19, s.dark, 0, -0.38, 0, g)
-      if (kind === 'rabbit') box(0.22, 0.16, 0.22, 0xffc83a, 0, -0.04, 0, g) // рукав футболки
+      if (kind === 'rabbit' && builtin) box(0.22, 0.16, 0.22, 0xffc83a, 0, -0.04, 0, g) // рукав футболки
     }
     body.add(g)
     return g
@@ -172,22 +215,36 @@ export function createAnimal(kind: Kind): AnimalRig {
       }
     }
     // шапка-наушники
-    box(0.16, 0.3, 0.3, 0x7a4de0, 0.54, 0.02, 0, head)
-    box(0.16, 0.3, 0.3, 0x7a4de0, -0.54, 0.02, 0, head)
-    box(1.1, 0.07, 0.1, 0x3d2a7a, 0, s.headH / 2 + 0.05, 0, head)
+    if (builtin) {
+      box(0.16, 0.3, 0.3, 0x7a4de0, 0.54, 0.02, 0, head)
+      box(0.16, 0.3, 0.3, 0x7a4de0, -0.54, 0.02, 0, head)
+      box(1.1, 0.07, 0.1, 0x3d2a7a, 0, s.headH / 2 + 0.05, 0, head)
+    }
   }
-  if (kind === 'bear') {
+  if (kind === 'dog') {
+    // пятно вокруг глаза
+    box(0.26, 0.26, 0.03, s.earCol!, -ex, ey, fz + 0.002, head)
+  }
+  if (kind === 'mouse') {
+    for (const sx of [-1, 1]) {
+      for (const dy of [-0.03, 0.03]) {
+        const w = box(0.2, 0.014, 0.014, 0xffffff, sx * 0.22, -0.13 + dy, fz + 0.12, head)
+        w.rotation.z = sx * dy * 3
+      }
+    }
+  }
+  if (kind === 'bear' && builtin) {
     // сонная шапочка
     box(0.7, 0.2, 0.7, 0x3a6fe0, 0, s.headH / 2 + 0.08, -0.02, head)
     box(0.5, 0.2, 0.5, 0x3a6fe0, 0.05, s.headH / 2 + 0.28, -0.05, head)
     box(0.16, 0.16, 0.16, 0xffffff, 0.12, s.headH / 2 + 0.46, -0.05, head)
   }
-  if (kind === 'fox') {
+  if (kind === 'fox' && builtin) {
     // бирюзовый шарф
     box(s.torsoW + 0.1, 0.14, 0.52, 0x2fc7b8, 0, s.legH + s.torsoH - 0.02, 0, body)
     box(0.14, 0.36, 0.06, 0x2fc7b8, 0.14, s.legH + s.torsoH - 0.2, 0.28, body)
   }
-  if (kind === 'rabbit') {
+  if (kind === 'rabbit' && builtin) {
     // футболка и шорты
     box(s.torsoW + 0.06, 0.36, 0.5, 0xffc83a, 0, s.legH + s.torsoH - 0.18, 0, body)
     box(s.torsoW + 0.07, 0.07, 0.51, 0x27c9a8, 0, s.legH + s.torsoH - 0.3, 0, body)
@@ -217,6 +274,18 @@ export function createAnimal(kind: Kind): AnimalRig {
       const e = mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.12, 8), s.earCol!, sx * s.headW * 0.36, eH - 0.01, -0.04, head)
       e.rotation.x = Math.PI / 2
       const i = mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.12, 8), s.earIn!, sx * s.headW * 0.36, eH - 0.01, 0.01, head)
+      i.rotation.x = Math.PI / 2
+    } else if (s.ears === 'floppy') {
+      const g = new THREE.Group()
+      g.position.set(sx * (s.headW / 2 + 0.03), eH - 0.05, -0.02)
+      g.rotation.z = sx * 0.12
+      box(0.14, 0.5, 0.3, s.earCol!, sx * 0.02, -0.22, 0, g)
+      box(0.1, 0.12, 0.26, s.dark, sx * 0.02, -0.5, 0, g)
+      head.add(g)
+    } else if (s.ears === 'big') {
+      const e = mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.1, 10), s.earCol!, sx * s.headW * 0.4, eH + 0.04, -0.06, head)
+      e.rotation.x = Math.PI / 2
+      const i = mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.1, 10), s.earIn!, sx * s.headW * 0.4, eH + 0.04, -0.01, head)
       i.rotation.x = Math.PI / 2
     } else if (s.ears === 'tuft') {
       const e = mesh(new THREE.ConeGeometry(0.15, 0.36, 4), s.earCol!, sx * 0.36, eH + 0.14, -0.04, head)
@@ -253,10 +322,91 @@ export function createAnimal(kind: Kind): AnimalRig {
     }
   }
 
-  root.traverse((o) => {
-    if ((o as THREE.Mesh).isMesh) o.castShadow = true
+  // ---------------- одежда ----------------
+  const ty2 = s.legH + s.torsoH / 2 - 0.02
+  const top = s.headH / 2
+  if (o.shirt !== undefined) {
+    box(s.torsoW + 0.06, s.torsoH * 0.82, 0.5, o.shirt, 0, ty2 + 0.03, 0, body)
+    if (o.stripe !== undefined) {
+      box(s.torsoW + 0.07, 0.07, 0.51, o.stripe, 0, ty2 + 0.12, 0, body)
+      box(s.torsoW + 0.07, 0.07, 0.51, o.stripe, 0, ty2 - 0.06, 0, body)
+    }
+    for (const arm of [armL, armR]) box(0.21, 0.17, 0.21, o.shirt, 0, -0.06, 0, arm)
+  }
+  if (o.apron !== undefined) {
+    box(s.torsoW * 0.66, s.torsoH * 0.95, 0.05, o.apron, 0, ty2 - 0.04, 0.26, body)
+    box(0.07, 0.3, 0.05, o.apron, -s.torsoW * 0.2, ty2 + s.torsoH * 0.5, 0.26, body)
+    box(0.07, 0.3, 0.05, o.apron, s.torsoW * 0.2, ty2 + s.torsoH * 0.5, 0.26, body)
+    box(s.torsoW * 0.4, 0.14, 0.06, 0xffffff, 0, ty2 - 0.12, 0.29, body)
+  }
+  if (o.scarf !== undefined) {
+    box(s.torsoW + 0.12, 0.14, 0.54, o.scarf, 0, s.legH + s.torsoH - 0.02, 0, body)
+    box(0.14, 0.38, 0.06, o.scarf, 0.16, s.legH + s.torsoH - 0.22, 0.29, body)
+  }
+  if (o.bow !== undefined) {
+    const by = s.legH + s.torsoH - 0.01
+    box(0.14, 0.14, 0.06, o.bow, -0.12, by, 0.25, body)
+    box(0.14, 0.14, 0.06, o.bow, 0.12, by, 0.25, body)
+    box(0.08, 0.1, 0.08, 0xffffff, 0, by, 0.26, body)
+  }
+  if (o.glasses !== undefined && kind !== 'frog') {
+    const gx = kind === 'owl' ? 0.25 : s.headW * 0.22
+    const gy = kind === 'owl' ? 0.02 : s.headH * 0.08
+    const gz = fz + (kind === 'owl' ? 0.12 : 0.06)
+    for (const sx of [-1, 1]) {
+      const x = sx * gx
+      if (o.shades) {
+        box(0.27, 0.2, 0.04, o.glasses, x, gy, gz, head)
+      } else {
+        box(0.3, 0.035, 0.035, o.glasses, x, gy + 0.14, gz, head)
+        box(0.3, 0.035, 0.035, o.glasses, x, gy - 0.14, gz, head)
+        box(0.035, 0.3, 0.035, o.glasses, x - 0.15, gy, gz, head)
+        box(0.035, 0.3, 0.035, o.glasses, x + 0.15, gy, gz, head)
+      }
+    }
+    box(gx * 2 - 0.2, 0.04, 0.04, o.glasses, 0, gy + (o.shades ? 0.04 : 0.1), gz, head)
+    for (const sx of [-1, 1]) box(0.04, 0.04, 0.4, o.glasses, sx * (s.headW / 2 + 0.01), gy + 0.05, gz - 0.2, head)
+  }
+  if (o.hat) {
+    const hc = o.hatCol ?? 0xe0457b
+    const hw = s.headW
+    const hd = s.headD
+    if (o.hat === 'cap') {
+      box(hw + 0.05, 0.16, hd + 0.05, hc, 0, top + 0.04, -0.01, head)
+      box(hw * 0.72, 0.05, 0.34, hc, 0, top - 0.02, hd / 2 + 0.2, head)
+      box(0.1, 0.1, 0.1, 0xffffff, 0, top + 0.16, -0.01, head)
+    } else if (o.hat === 'top') {
+      box(hw + 0.34, 0.06, hd + 0.34, 0x20202c, 0, top + 0.02, 0, head)
+      box(0.58, 0.52, 0.58, 0x20202c, 0, top + 0.3, 0, head)
+      box(0.6, 0.1, 0.6, hc, 0, top + 0.12, 0, head)
+    } else if (o.hat === 'chef') {
+      box(0.66, 0.16, 0.66, 0xffffff, 0, top + 0.06, 0, head)
+      box(0.8, 0.34, 0.8, 0xffffff, 0, top + 0.31, 0, head)
+    } else if (o.hat === 'sun') {
+      const brim = mesh(new THREE.CylinderGeometry(0.78, 0.78, 0.05, 14), 0xf1d28a, 0, top + 0.02, 0, head)
+      brim.castShadow = true
+      mesh(new THREE.CylinderGeometry(0.4, 0.44, 0.24, 12), 0xf1d28a, 0, top + 0.14, 0, head)
+      mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.07, 12), hc, 0, top + 0.07, 0, head)
+    } else if (o.hat === 'party') {
+      const cone = mesh(new THREE.ConeGeometry(0.26, 0.62, 8), hc, 0, top + 0.31, 0, head)
+      cone.rotation.z = 0.08
+      mesh(new THREE.SphereGeometry(0.09, 6, 5), 0xffe14a, 0.02, top + 0.64, 0, head, { emissive: 0xffc400, ei: 0.4 })
+      mesh(new THREE.TorusGeometry(0.17, 0.03, 4, 10), 0xffffff, 0, top + 0.12, 0, head).rotation.x = Math.PI / 2
+    } else if (o.hat === 'beret') {
+      const b = mesh(new THREE.CylinderGeometry(0.46, 0.4, 0.13, 12), hc, 0.06, top + 0.06, 0, head)
+      b.rotation.z = -0.14
+      box(0.07, 0.1, 0.07, hc, 0.1, top + 0.17, 0, head)
+    } else if (o.hat === 'beanie') {
+      box(hw + 0.06, 0.24, hd + 0.06, hc, 0, top + 0.06, -0.01, head)
+      box(hw + 0.1, 0.07, hd + 0.1, 0xffffff, 0, top - 0.04, -0.01, head)
+      mesh(new THREE.SphereGeometry(0.11, 6, 5), 0xffffff, 0, top + 0.26, -0.01, head)
+    }
+  }
+
+  root.traverse((ob) => {
+    if ((ob as THREE.Mesh).isMesh) ob.castShadow = true
   })
   root.scale.setScalar(s.scale)
   const height = (s.legH + s.torsoH + s.headH + 0.5) * s.scale
-  return { root, body, head, armL, armR, tail, kind, height }
+  return { root, body, head, armL, armR, legs, tail, kind, height }
 }

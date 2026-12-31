@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Game, type DialogState, type FinishInfo, type ProgressState } from './game/Game'
+import { Game, type DialogState, type ProgressState, type PromptState } from './game/Game'
 import type { InputMode, PadStyle } from './game/input'
 
 const isTouchDevice = () =>
@@ -258,7 +258,9 @@ function ActionBtn({
   )
 }
 
-function TouchControls({ game, canTalk }: { game: Game; canTalk: boolean }) {
+function TouchControls({ game, prompt }: { game: Game; prompt: PromptState | null }) {
+  const canTalk = !!prompt
+  const use = prompt?.kind === 'use'
   return (
     <>
       <Joystick game={game} />
@@ -290,8 +292,8 @@ function TouchControls({ game, canTalk }: { game: Game; canTalk: boolean }) {
             onDown={() => game.pound()}
           />
           <ActionBtn
-            label="💬"
-            sub="ГОВОРИТЬ"
+            label={use ? '💻' : '💬'}
+            sub={use ? 'ВКЛЮЧИТЬ' : 'ГОВОРИТЬ'}
             color="linear-gradient(180deg,#60a5fa,#2563eb)"
             size={1.1}
             highlight={canTalk}
@@ -311,14 +313,16 @@ export default function App() {
   const [game, setGame] = useState<Game | null>(null)
   const [started, setStarted] = useState(false)
   const [dialog, setDialog] = useState<DialogState | null>(null)
-  const [prompt, setPrompt] = useState<string | null>(null)
-  const [progress, setProgress] = useState<ProgressState>({ bits: 0, total: 0, pct: 0 })
-  const [finish, setFinish] = useState<FinishInfo | null>(null)
+  const [prompt, setPrompt] = useState<PromptState | null>(null)
+  const [progress, setProgress] = useState<ProgressState>({ bits: 0, total: 0, pct: 0, packets: 0, level: 'forest', levelName: 'Лес Интернета' })
   const [toast, setToast] = useState<{ msg: string; id: number } | null>(null)
+  const [fade, setFade] = useState({ alpha: 0, ms: 0 })
+  const [card, setCard] = useState<{ title: string; sub: string; id: number } | null>(null)
   const [muted, setMuted] = useState(false)
   const [inputMode, setInputMode] = useState<InputMode>(() => (isTouchDevice() ? 'touch' : 'keyboard'))
   const [padStyle, setPadStyle] = useState<PadStyle>('xbox')
   const [vibe, setVibe] = useState(true)
+  const [confirmNew, setConfirmNew] = useState(false)
   const touch = inputMode === 'touch'
   const pad = inputMode === 'gamepad'
   const L = padStyle === 'ps' ? { a: '✕', b: '○', x: '□', start: 'Options' } : { a: 'A', b: 'B', x: 'X', start: 'Start' }
@@ -329,7 +333,9 @@ export default function App() {
   const [rotateHintOff, setRotateHintOff] = useState(false)
   const fs = useFullscreen()
   const toastTimer = useRef<number | null>(null)
-  const lastBits = useRef(0)
+  const cardTimer = useRef<number | null>(null)
+  const confirmTimer = useRef<number | null>(null)
+  const lastPackets = useRef(-1)
 
   useEffect(() => {
     if (!mountRef.current) return
@@ -338,17 +344,23 @@ export default function App() {
       onPrompt: setPrompt,
       onProgress: (p) => {
         setProgress(p)
-        if (p.bits > lastBits.current) setPulse((x) => x + 1)
-        lastBits.current = p.bits
+        if (lastPackets.current >= 0 && p.packets > lastPackets.current) setPulse((x) => x + 1)
+        lastPackets.current = p.packets
       },
-      onFinish: setFinish,
+      onFade: (alpha, ms) => setFade({ alpha, ms }),
+      onLevelTitle: (title, sub) => {
+        setCard({ title, sub, id: Date.now() })
+        if (cardTimer.current) window.clearTimeout(cardTimer.current)
+        cardTimer.current = window.setTimeout(() => setCard(null), 3600)
+      },
       onLock: setLocked,
       onExit: () => {
         setStarted(false)
         setDialog(null)
         setPrompt(null)
-        setFinish(null)
         setToast(null)
+        setCard(null)
+        setConfirmNew(false)
       },
       onInputMode: (m, st) => {
         setInputMode(m)
@@ -368,6 +380,8 @@ export default function App() {
       gameRef.current = null
       setGame(null)
       if (toastTimer.current) window.clearTimeout(toastTimer.current)
+      if (cardTimer.current) window.clearTimeout(cardTimer.current)
+      if (confirmTimer.current) window.clearTimeout(confirmTimer.current)
     }
   }, [])
 
@@ -395,11 +409,24 @@ export default function App() {
     }
   }, [])
 
+  /** «ИГРАТЬ» / «ПРОДОЛЖИТЬ»: на первом запуске — обучение, дальше — Ярмарка */
   const play = useCallback(() => {
     gameRef.current?.start()
     setStarted(true)
   }, [])
   playRef.current = play
+
+  const startNew = () => {
+    if (gameRef.current?.hasSave && !confirmNew) {
+      setConfirmNew(true)
+      if (confirmTimer.current) window.clearTimeout(confirmTimer.current)
+      confirmTimer.current = window.setTimeout(() => setConfirmNew(false), 4000)
+      return
+    }
+    setConfirmNew(false)
+    gameRef.current?.newGame()
+    setStarted(true)
+  }
 
   useEffect(() => {
     if (started) return
@@ -426,15 +453,6 @@ export default function App() {
     return () => window.removeEventListener('keydown', h)
   }, [])
 
-  useEffect(() => {
-    if (!finish) return
-    const h = (e: KeyboardEvent) => {
-      if (e.code === 'Enter') gameRef.current?.restart()
-    }
-    window.addEventListener('keydown', h)
-    return () => window.removeEventListener('keydown', h)
-  }, [finish])
-
   const toggleMute = () => {
     setMuted((m) => {
       gameRef.current?.setMuted(!m)
@@ -449,8 +467,11 @@ export default function App() {
     })
   }
 
+  const hasSave = !!game?.hasSave
+  const inFair = progress.level === 'fair'
   const hudBtn =
     'game-font flex h-11 w-11 items-center justify-center rounded-full border-4 border-[#1d1458] bg-[#2b2090]/85 text-xl text-white shadow-lg hover:brightness-125 active:scale-90'
+  const key = 'text-[#ffd93b]'
 
   return (
     <div className="game-font fixed inset-0 overflow-hidden text-white" style={{ touchAction: 'none' }}>
@@ -490,23 +511,43 @@ export default function App() {
       {!started && (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-between py-[4vh]">
           <div className="text-center">
-            <div className="game-font mb-1 text-xs tracking-[0.3em] text-white/90 outlined sm:text-lg">3D ПЛАТФОРМЕР · УРОВЕНЬ 1</div>
+            <div className="game-font mb-1 text-xs tracking-[0.3em] text-white/90 outlined sm:text-lg">3D ПЛАТФОРМЕР</div>
             <h1 className="title-main leading-none" style={{ fontSize: 'min(17vw, 22vh, 9rem)' }}>
               ЛУГАКОМ
             </h1>
-            <div className="game-font mt-1 text-lg text-[#9ff3ff] outlined sm:mt-2 sm:text-3xl">Волшебный лес Интернета</div>
+            <div className="game-font mt-1 text-lg text-[#9ff3ff] outlined sm:mt-2 sm:text-3xl">{hasSave ? 'Ярмарка Интернет' : 'Волшебный лес Интернета'}</div>
+            {hasSave && (
+              <div className="mx-auto mt-2 flex w-fit items-center gap-2 rounded-full border-4 border-[#1d1458] bg-[#2b2090]/85 px-4 py-0.5 text-lg shadow-lg sm:text-2xl">
+                <span className="text-[#59e0ff]">◆</span>
+                <span className="outlined">× {game?.packetsTotal ?? 0}</span>
+              </div>
+            )}
           </div>
           <div className="pointer-events-auto flex flex-col items-center gap-3">
             <button
-              onClick={() => {
-                play()
-              }}
+              onClick={play}
               className="anim-pulse game-font rounded-full border-[5px] border-[#1d1458] bg-gradient-to-b from-[#7dff9a] to-[#1fc95a] px-12 py-2 text-3xl text-[#0d3a1c] shadow-[0_8px_0_#157a3a,0_14px_24px_rgba(0,0,0,0.35)] transition hover:brightness-110 active:translate-y-1 sm:px-14 sm:py-3 sm:text-4xl"
             >
-              ИГРАТЬ
+              {hasSave ? 'ПРОДОЛЖИТЬ' : 'ИГРАТЬ'}
             </button>
+            {hasSave && (
+              <button
+                onClick={startNew}
+                className={`game-font rounded-full border-4 border-[#1d1458] px-6 py-1 text-base shadow-[0_5px_0_#1d1458] transition hover:brightness-125 active:translate-y-1 sm:text-lg ${
+                  confirmNew ? 'bg-gradient-to-b from-[#ff8a7a] to-[#e0453a] text-white' : 'bg-[#2b2090] text-white'
+                }`}
+              >
+                {confirmNew ? 'ТОЧНО? ПРОГРЕСС БУДЕТ СБРОШЕН' : 'НОВАЯ ИГРА'}
+              </button>
+            )}
             <div className="game-font px-4 text-center text-sm text-white/90 outlined sm:text-base">
-              {touch ? 'коснись «ИГРАТЬ»' : pad ? `нажми ${L.a} или ${L.start} на геймпаде` : 'нажми Enter или Пробел (или A на геймпаде) · мышью можно крутить камеру без нажатия'}
+              {touch
+                ? hasSave
+                  ? 'коснись «ПРОДОЛЖИТЬ»'
+                  : 'коснись «ИГРАТЬ»'
+                : pad
+                  ? `нажми ${L.a} или ${L.start} на геймпаде`
+                  : 'нажми Enter или Пробел (или A на геймпаде) · мышью можно крутить камеру без нажатия'}
             </div>
           </div>
         </div>
@@ -524,21 +565,24 @@ export default function App() {
           >
             <div
               key={pulse}
-              className={`flex w-fit items-center gap-2 rounded-full border-4 border-[#1d1458] bg-[#2b2090]/85 px-3 py-1 shadow-lg sm:px-4 sm:py-1.5 ${pulse ? 'anim-pop' : ''}`}
+              className={`flex w-fit items-center gap-2 rounded-full border-4 border-[#1d1458] bg-[#2b2090]/85 px-3 py-1 shadow-lg sm:px-4 sm:py-1.5 ${pulse ? 'anim-bump' : ''}`}
+              title="Пакеты данных"
             >
               <span className="text-2xl leading-none text-[#59e0ff] drop-shadow sm:text-3xl">◆</span>
-              <span className="text-xl outlined sm:text-2xl">
-                × {progress.bits}/{progress.total}
-              </span>
+              <span className="text-xl outlined sm:text-2xl">× {progress.packets}</span>
             </div>
             <div className="mt-2 w-[150px] sm:w-[240px]">
               <div className="flex items-center justify-between text-xs text-white/90 outlined">
-                <span>Лес Интернета</span>
-                <span>{progress.pct}%</span>
+                <span>{progress.levelName}</span>
+                {!inFair && <span>{progress.pct}%</span>}
               </div>
-              <div className="mt-0.5 h-3 overflow-hidden rounded-full border-[3px] border-[#1d1458] bg-black/35">
-                <div className="h-full rounded-full bg-gradient-to-r from-[#1d4be8] to-[#19d6a0] transition-[width] duration-300" style={{ width: `${progress.pct}%` }} />
-              </div>
+              {!inFair ? (
+                <div className="mt-0.5 h-3 overflow-hidden rounded-full border-[3px] border-[#1d1458] bg-black/35">
+                  <div className="h-full rounded-full bg-gradient-to-r from-[#1d4be8] to-[#19d6a0] transition-[width] duration-300" style={{ width: `${progress.pct}%` }} />
+                </div>
+              ) : (
+                <div className="mt-0.5 text-[11px] text-[#ffe14a] outlined">лавки закрыты — скоро открытие</div>
+              )}
             </div>
           </div>
 
@@ -546,21 +590,21 @@ export default function App() {
             <div className="pointer-events-none absolute bottom-3 left-3 hidden rounded-2xl bg-black/35 px-4 py-2 text-[13px] leading-relaxed text-white/90 backdrop-blur-sm md:block">
               {pad ? (
                 <>
-                  <b className="text-[#ffd93b]">Левый стик</b> — бег &nbsp;·&nbsp; <b className="text-[#ffd93b]">{L.a}</b> — прыжок (жми подряд — двойной прыжок с сальто!)
+                  <b className={key}>Левый стик</b> — бег &nbsp;·&nbsp; <b className={key}>{L.a}</b> — прыжок (жми подряд — двойной прыжок с сальто!)
                   <br />
-                  <b className="text-[#ffd93b]">{L.b}</b> — удар вниз в прыжке &nbsp;·&nbsp; <b className="text-[#ffd93b]">{L.x}</b> — говорить с зайчиком &nbsp;·&nbsp;{' '}
-                  <b className="text-[#ffd93b]">Правый стик</b> / <b className="text-[#ffd93b]">LB RB</b> — камера
+                  <b className={key}>{L.b}</b> — удар вниз в прыжке (разбивает ящики!) &nbsp;·&nbsp; <b className={key}>{L.x}</b> — говорить / включить &nbsp;·&nbsp;{' '}
+                  <b className={key}>Правый стик</b> / <b className={key}>LB RB</b> — камера
                   <br />
-                  <b className="text-[#ffd93b]">{L.start}</b> — выйти в главное меню
+                  <b className={key}>{L.start}</b> — выйти в главное меню
                 </>
               ) : (
                 <>
-                  <b className="text-[#ffd93b]">WASD</b> / стрелки — бег &nbsp;·&nbsp; <b className="text-[#ffd93b]">Пробел</b> — прыжок (жми подряд — двойной прыжок с сальто!)
+                  <b className={key}>WASD</b> / стрелки — бег &nbsp;·&nbsp; <b className={key}>Пробел</b> — прыжок (жми подряд — двойной прыжок с сальто!)
                   <br />
-                  <b className="text-[#ffd93b]">Shift</b> — удар вниз в прыжке &nbsp;·&nbsp; <b className="text-[#ffd93b]">E</b> — говорить с зайчиком &nbsp;·&nbsp;{' '}
-                  <b className="text-[#ffd93b]">Мышь</b> / <b className="text-[#ffd93b]">Q R</b> — камера (без нажатия) &nbsp;·&nbsp; <b className="text-[#ffd93b]">M</b> — звук
+                  <b className={key}>Shift</b> — удар вниз в прыжке (разбивает ящики!) &nbsp;·&nbsp; <b className={key}>E</b> — говорить / включить &nbsp;·&nbsp;{' '}
+                  <b className={key}>Мышь</b> / <b className={key}>Q R</b> — камера (без нажатия) &nbsp;·&nbsp; <b className={key}>M</b> — звук
                   <br />
-                  <b className="text-[#ffd93b]">Esc</b> — выйти в главное меню
+                  <b className={key}>Esc</b> — выйти в главное меню
                   {!locked && <> &nbsp;·&nbsp; кликни по игре — курсор захватится, и камера будет крутиться мышью</>}
                 </>
               )}
@@ -579,11 +623,21 @@ export default function App() {
 
           {toast && (
             <div
-              key={toast.id}
+              key={`toast-${toast.id}`}
               className="anim-toast pointer-events-none absolute left-1/2 top-20 z-20 w-[min(92vw,640px)] -translate-x-1/2 rounded-3xl border-4 border-[#1d1458] bg-[#2b2090]/90 px-4 py-2 text-center text-base shadow-xl sm:top-6 sm:px-5 sm:py-3 sm:text-xl"
               style={{ transform: 'translateX(-50%)' }}
             >
               {toast.msg}
+            </div>
+          )}
+
+          {card && (
+            <div key={`card-${card.id}`} className="anim-card pointer-events-none absolute inset-x-0 z-30 flex flex-col items-center px-4 text-center" style={{ top: '24%' }}>
+              <div className="game-font mb-1 text-xs tracking-[0.3em] text-white/90 outlined sm:text-base">УРОВЕНЬ</div>
+              <div className="title-main leading-none" style={{ fontSize: 'clamp(30px, min(10vw, 12vh), 84px)' }}>
+                {card.title.toUpperCase()}
+              </div>
+              <div className="game-font mt-2 text-base text-[#9ff3ff] outlined sm:text-2xl">{card.sub}</div>
             </div>
           )}
 
@@ -594,7 +648,7 @@ export default function App() {
               style={{ transform: 'translateX(-50%)' }}
             >
               <span className="rounded-lg bg-[#2b2090] px-2.5 py-0.5 text-base text-white">{pad ? L.x : 'E'}</span>
-              Поговорить: {prompt}
+              {prompt.kind === 'use' ? `💻 ${prompt.text}` : `Поговорить: ${prompt.text}`}
             </button>
           )}
           {prompt && !dialog && touch && (
@@ -602,7 +656,7 @@ export default function App() {
               className="anim-pop pointer-events-none absolute left-1/2 z-10 -translate-x-1/2 rounded-full border-4 border-[#1d1458] bg-white px-4 py-1 text-sm text-[#2b2090] shadow-xl"
               style={{ transform: 'translateX(-50%)', bottom: 'max(14px, calc(env(safe-area-inset-bottom) + 10px))' }}
             >
-              💬 {prompt}
+              {prompt.kind === 'use' ? '💻' : '💬'} {prompt.text}
             </div>
           )}
 
@@ -635,48 +689,19 @@ export default function App() {
             </div>
           )}
 
-          {finish && (
-            <div
-              className="pointer-events-none absolute inset-x-0 z-20 flex justify-center"
-              style={{ bottom: 'max(10px, calc(env(safe-area-inset-bottom) + 6px))' }}
-            >
-              <div className="anim-pop pointer-events-auto mx-3 flex w-[min(94vw,640px)] flex-col items-center gap-2 rounded-[28px] border-[5px] border-white bg-[#120c46]/88 px-5 pb-3 pt-2 text-center shadow-2xl backdrop-blur-sm sm:gap-3 sm:pb-4 sm:pt-3">
-                <div className="title-main leading-tight" style={{ fontSize: 'clamp(26px, min(9vw, 9vh), 48px)' }}>
-                  УРОВЕНЬ ПРОЙДЕН!
-                </div>
-                <div className="text-sm text-[#9ff3ff] sm:text-lg">Лугаком добежал до флажка!</div>
-                {pad && (
-                  <div className="text-xs text-white/80 sm:text-sm">
-                    <b className="text-[#ffd93b]">{L.a}</b> — играть снова &nbsp;·&nbsp; <b className="text-[#ffd93b]">{L.start}</b> — в главное меню
-                  </div>
-                )}
-                <div className="flex flex-wrap items-center justify-center gap-2 text-base sm:gap-3 sm:text-xl">
-                  <div className="rounded-2xl bg-[#2b2090] px-3 py-1 sm:px-4 sm:py-1.5">
-                    <span className="text-[#59e0ff]">◆</span> {finish.bits}/{finish.total}
-                  </div>
-                  <div className="rounded-2xl bg-[#2b2090] px-3 py-1 sm:px-4 sm:py-1.5">
-                    Время {Math.floor(finish.time / 60)}:{String(Math.floor(finish.time % 60)).padStart(2, '0')}
-                  </div>
-                  <button
-                    onClick={() => gameRef.current?.restart()}
-                    className="game-font rounded-full border-4 border-[#1d1458] bg-gradient-to-b from-[#7dff9a] to-[#1fc95a] px-6 py-1 text-lg text-[#0d3a1c] shadow-[0_5px_0_#157a3a] transition hover:brightness-110 active:translate-y-1 sm:px-7 sm:py-1.5 sm:text-xl"
-                  >
-                    ИГРАТЬ СНОВА
-                  </button>
-                  <button
-                    onClick={() => gameRef.current?.exitToMenu()}
-                    className="game-font rounded-full border-4 border-[#1d1458] bg-[#2b2090] px-5 py-1 text-base text-white shadow-[0_5px_0_#1d1458] transition hover:brightness-125 active:translate-y-1 sm:px-6 sm:py-1.5 sm:text-lg"
-                  >
-                    В МЕНЮ
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {touch && game && !dialog && !finish && <TouchControls game={game} canTalk={!!prompt} />}
+          {touch && game && !dialog && <TouchControls game={game} prompt={prompt} />}
         </>
       )}
+
+      {/* ---------- затемнение при телепорте ---------- */}
+      <div
+        className="pointer-events-none absolute inset-0 z-40"
+        style={{
+          opacity: fade.alpha,
+          transition: `opacity ${fade.ms}ms ease-in-out`,
+          background: 'radial-gradient(circle at 50% 55%, #ffffff 0%, #b8f6ff 30%, #59e0ff 65%, #1d4be8 100%)',
+        }}
+      />
     </div>
   )
 }

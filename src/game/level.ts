@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { box, clamp, lerp, mat, mesh, rng, smooth } from './materials'
 import { taperGeo } from './pixel'
+import { PacketField, glowTexture } from './packets'
 
 // =====================================================================
 //  Коридорный уровень «Лес Интернета»
@@ -102,25 +103,56 @@ export interface Collider {
   rot?: number
   /** высота поверхности в зависимости от расстояния до центра (купол гриба) */
   profile?: (d: number) => number
+  /** номер разбиваемого ящика */
+  crate?: number
+}
+
+export type LevelId = 'forest' | 'fair'
+
+export interface CrateHit {
+  x: number
+  y: number
+  z: number
+  n: number
 }
 
 export interface World {
+  id: LevelId
+  name: string
   group: THREE.Group
   sky: THREE.Mesh
   colliders: Collider[]
   update: (t: number, dt: number, focus: THREE.Vector3) => void
-  flagPos: THREE.Vector3
-  setFlagJoy: (on: boolean) => void
+  /** высота земли (без коллайдеров) */
+  terrain: (x: number, z: number) => number
+  /** вернуть игрока в границы уровня */
+  clampPlayer: (p: THREE.Vector3, v: THREE.Vector3) => void
+  waterY: number
+  deathY: number
+  /** свободная камера (хаб) или камера, идущая вдоль тропы (коридор) */
+  freeCam: boolean
+  fog: { color: number; near: number; far: number }
+  /** «круглые» препятствия для камеры, чтобы она не уезжала внутрь зданий */
+  camBlockers: { x: number; z: number; r: number; top: number }[]
+  /** точка появления игрока (чекпоинт / точка прибытия) */
+  spawnPoint: (i: number) => { x: number; z: number; facing: number }
+  /** компьютер-телепорт (только в учебном уровне) */
+  computerPos: THREE.Vector3
+  setComputerOn: (on: boolean) => void
   bitsTotal: number
-  /** возвращает позиции собранных «битов» */
+  /** возвращает позиции собранных пакетов */
   collectBits: (p: THREE.Vector3) => THREE.Vector3[]
   resetBits: () => void
   activateCheckpoint: (i: number) => void
   resetCheckpoints: () => void
+  /** ящики: разбить те, по которым ударили; возвращает места разбитых */
+  smashCrates: (p: THREE.Vector3, hit: Collider | null) => CrateHit[]
+  /** вызывается при каждом входе в уровень: пакеты и ящики снова на местах */
+  onEnter: () => void
 }
 
 // ---------------------------------------------------------------- текстуры
-function dataTexture(repeat: number) {
+export function dataTexture(repeat: number) {
   const c = document.createElement('canvas')
   c.width = c.height = 256
   const g = c.getContext('2d')!
@@ -144,22 +176,9 @@ function dataTexture(repeat: number) {
   return t
 }
 
-function glowTexture() {
-  const c = document.createElement('canvas')
-  c.width = c.height = 64
-  const g = c.getContext('2d')!
-  const grd = g.createRadialGradient(32, 32, 0, 32, 32, 32)
-  grd.addColorStop(0, 'rgba(255,255,255,1)')
-  grd.addColorStop(0.35, 'rgba(255,255,255,0.5)')
-  grd.addColorStop(1, 'rgba(255,255,255,0)')
-  g.fillStyle = grd
-  g.fillRect(0, 0, 64, 64)
-  return new THREE.CanvasTexture(c)
-}
+export const FONT = '"Nunito", "Arial Rounded MT Bold", "Trebuchet MS", Arial, sans-serif'
 
-const FONT = '"Nunito", "Arial Rounded MT Bold", "Trebuchet MS", Arial, sans-serif'
-
-function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) {
+export function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) {
   const c = document.createElement('canvas')
   c.width = w
   c.height = h
@@ -179,7 +198,7 @@ function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingContext2D)
   return t
 }
 
-function woodSignTexture(text: string, w: number, h: number, size: number, textCol: string, bg = '#7a4a2c') {
+export function woodSignTexture(text: string, w: number, h: number, size: number, textCol: string, bg = '#7a4a2c') {
   return canvasTexture(w, h, (g) => {
     g.fillStyle = bg
     g.fillRect(0, 0, w, h)
@@ -206,7 +225,7 @@ function woodSignTexture(text: string, w: number, h: number, size: number, textC
   })
 }
 
-function hash(x: number, z: number) {
+export function hash(x: number, z: number) {
   const s = Math.sin(x * 127.1 + z * 311.7) * 43758.5453
   return s - Math.floor(s)
 }
@@ -348,49 +367,6 @@ function buildHouse(): THREE.Group {
   return g
 }
 
-// ---------------------------------------------------------------- пакет данных
-function packetTexture() {
-  const c = document.createElement('canvas')
-  c.width = c.height = 128
-  const g = c.getContext('2d')!
-  const grd = g.createRadialGradient(64, 64, 4, 64, 64, 92)
-  grd.addColorStop(0, '#ffffff')
-  grd.addColorStop(1, '#c4efff')
-  g.fillStyle = grd
-  g.fillRect(0, 0, 128, 128)
-  g.font = '800 27px monospace'
-  g.textAlign = 'center'
-  g.textBaseline = 'middle'
-  g.fillStyle = 'rgba(0,85,140,0.78)'
-  const rows = ['1011', '0100', '1101']
-  rows.forEach((r, i) => g.fillText(r.split('').join(' '), 64, 36 + i * 29))
-  g.strokeStyle = 'rgba(0,70,125,0.95)'
-  g.lineWidth = 9
-  g.strokeRect(5, 5, 118, 118)
-  g.fillStyle = '#ffffff'
-  for (const [x, y] of [[14, 14], [114, 14], [14, 114], [114, 114]]) g.fillRect(x - 5, y - 5, 10, 10)
-  const t = new THREE.CanvasTexture(c)
-  t.colorSpace = THREE.SRGBColorSpace
-  t.anisotropy = 4
-  return t
-}
-
-function packetShellTexture() {
-  const c = document.createElement('canvas')
-  c.width = c.height = 128
-  const g = c.getContext('2d')!
-  g.fillStyle = 'rgba(255,255,255,0.1)'
-  g.fillRect(0, 0, 128, 128)
-  g.strokeStyle = 'rgba(255,255,255,0.8)'
-  g.lineWidth = 7
-  g.strokeRect(4, 4, 120, 120)
-  g.fillStyle = '#ffffff'
-  for (const [x, y] of [[0, 0], [104, 0], [0, 104], [104, 104]]) g.fillRect(x, y, 24, 24)
-  const t = new THREE.CanvasTexture(c)
-  t.colorSpace = THREE.SRGBColorSpace
-  return t
-}
-
 // ---------------------------------------------------------------- роутер-чекпоинт
 function buildRouter() {
   const g = new THREE.Group()
@@ -488,51 +464,189 @@ function buildRouter() {
   return { g, update, setActive }
 }
 
-// ---------------------------------------------------------------- флаг
-function buildFlag() {
+// ---------------------------------------------------------------- компьютер-телепорт
+function buildComputer() {
   const g = new THREE.Group()
-  const white = 0xffffff
-  mesh(new THREE.CylinderGeometry(0.55, 0.7, 0.35, 10), 0xe6e8f4, 0, 0.17, 0, g, { flat: true })
-  mesh(new THREE.CylinderGeometry(0.09, 0.11, 5.0, 8), white, 0, 2.6, 0, g, { emissive: 0xffffff, ei: 0.25 })
-  mesh(new THREE.SphereGeometry(0.2, 10, 8), 0xffffff, 0, 5.2, 0, g, { emissive: 0xffffff, ei: 0.4 })
-  const W = 2.2
-  const H = 1.35
-  const cloth = new THREE.PlaneGeometry(W, H, 14, 6)
-  const cols = new Float32Array(cloth.attributes.position.count * 3)
-  const a = new THREE.Color(0x1d4be8)
-  const b = new THREE.Color(0x19d6a0)
-  const cc = new THREE.Color()
-  for (let i = 0; i < cloth.attributes.position.count; i++) {
-    const u = (cloth.attributes.position.getX(i) + W / 2) / W
-    cc.copy(a).lerp(b, smooth(0.25, 0.75, u))
-    cols[i * 3] = cc.r
-    cols[i * 3 + 1] = cc.g
-    cols[i * 3 + 2] = cc.b
+  const BEIGE = 0xe8dcc0
+  const BEIGE_D = 0xc9bc9e
+  const NAVY = 0x1c2250
+  // стол
+  box(3.3, 0.12, 1.6, 0x9a6a44, 0, 1.0, 0, g)
+  box(3.0, 0.05, 1.4, 0xb98458, 0, 1.065, 0, g)
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) box(0.14, 1.0, 0.14, 0x7a4a2c, sx * 1.5, 0.5, sz * 0.68, g)
+  box(3.0, 0.08, 0.1, 0x7a4a2c, 0, 0.55, -0.68, g)
+  // монитор
+  box(0.95, 0.08, 0.72, BEIGE_D, 0, 1.14, 0, g)
+  box(0.34, 0.2, 0.34, BEIGE_D, 0, 1.28, -0.02, g)
+  box(1.8, 1.45, 0.9, BEIGE, 0, 2.1, -0.05, g)
+  box(1.3, 1.1, 0.7, BEIGE_D, 0, 2.05, -0.78, g)
+  box(1.56, 1.2, 0.08, NAVY, 0, 2.12, 0.42, g, { plain: true })
+  box(0.09, 0.09, 0.03, 0x7dffb0, 0.62, 1.58, 0.47, g, { plain: true, emissive: 0x2fff90, ei: 1 })
+  box(0.4, 0.05, 0.03, BEIGE_D, -0.4, 1.58, 0.47, g)
+  // экран — живая картинка
+  const cv = document.createElement('canvas')
+  cv.width = 320
+  cv.height = 240
+  const cg = cv.getContext('2d')!
+  const stex = new THREE.CanvasTexture(cv)
+  stex.colorSpace = THREE.SRGBColorSpace
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(1.38, 1.04), new THREE.MeshBasicMaterial({ map: stex, toneMapped: false }))
+  screen.position.set(0, 2.12, 0.465)
+  g.add(screen)
+  // клавиатура и мышь
+  box(1.3, 0.07, 0.44, BEIGE_D, -0.15, 1.12, 0.52, g)
+  for (let r = 0; r < 3; r++) box(1.18, 0.035, 0.08, r === 1 ? 0xffffff : 0xf6f1e4, -0.15, 1.165, 0.4 + r * 0.11, g, { plain: true })
+  box(0.5, 0.035, 0.08, 0xffffff, -0.2, 1.165, 0.65, g, { plain: true })
+  box(0.2, 0.08, 0.3, BEIGE, 0.95, 1.12, 0.52, g)
+  box(0.02, 0.02, 0.5, NAVY, 0.95, 1.1, 0.12, g, { plain: true })
+  // системник
+  box(0.78, 1.55, 1.05, BEIGE, 2.2, 0.78, 0, g)
+  box(0.62, 0.12, 0.04, NAVY, 2.2, 1.2, 0.54, g, { plain: true })
+  box(0.62, 0.12, 0.04, NAVY, 2.2, 1.0, 0.54, g, { plain: true })
+  const leds: THREE.MeshBasicMaterial[] = []
+  for (let i = 0; i < 3; i++) {
+    const m = new THREE.MeshBasicMaterial({ color: 0x2fe07a })
+    const l = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.07, 0.03), m)
+    l.position.set(1.95 + i * 0.12, 0.62, 0.55)
+    g.add(l)
+    leds.push(m)
   }
-  cloth.setAttribute('color', new THREE.BufferAttribute(cols, 3))
-  const flag = new THREE.Mesh(
-    cloth,
-    new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, emissive: 0x0a3a50, emissiveIntensity: 0.5 }),
-  )
-  flag.position.set(W / 2 + 0.1, 4.45, 0)
-  flag.castShadow = true
-  g.add(flag)
-  const base = cloth.attributes.position.array.slice() as Float32Array
-  const update = (t: number, joy: boolean) => {
-    const p = cloth.attributes.position
-    const amp = joy ? 0.34 : 0.17
-    const sp = joy ? 7 : 3.6
-    for (let i = 0; i < p.count; i++) {
-      const x = base[i * 3]
-      const y = base[i * 3 + 1]
-      const u = (x + W / 2) / W
-      p.setZ(i, Math.sin(u * 6 - t * sp + y * 0.8) * amp * u + Math.sin(u * 3.2 - t * sp * 0.7) * amp * 0.5 * u)
-      p.setY(i, y - Math.sin(u * 6 - t * sp) * 0.03 * u)
+  box(0.14, 0.14, 0.03, 0x7a4a2c, 2.45, 0.62, 0.54, g)
+  // кружка
+  mesh(new THREE.CylinderGeometry(0.1, 0.09, 0.16, 8), 0xff5fa8, -1.25, 1.17, 0.1, g, { flat: true })
+
+  // площадка телепорта перед компьютером
+  const PAD_Z = 2.7
+  const pad = new THREE.Group()
+  pad.position.set(0, 0.05, PAD_Z)
+  g.add(pad)
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0x59e0ff, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })
+  const ring = new THREE.Mesh(new THREE.RingGeometry(1.45, 1.8, 48).rotateX(-Math.PI / 2), ringMat)
+  pad.add(ring)
+  const discMat = new THREE.MeshBasicMaterial({ color: 0x59e0ff, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false })
+  pad.add(new THREE.Mesh(new THREE.CircleGeometry(1.45, 40).rotateX(-Math.PI / 2), discMat))
+  const dots: THREE.Mesh[] = []
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2
+    const d = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.08, 0.16), new THREE.MeshBasicMaterial({ color: 0x9ffcff, toneMapped: false }))
+    d.position.set(Math.cos(a) * 1.95, 0.04, Math.sin(a) * 1.95)
+    pad.add(d)
+    dots.push(d)
+  }
+  const beamMat = new THREE.MeshBasicMaterial({ color: 0x59e0ff, transparent: true, opacity: 0.12, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false })
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.6, 7, 24, 1, true), beamMat)
+  beam.position.y = 3.5
+  pad.add(beam)
+  const NB = 30
+  const bits = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 0.12, 0.12), new THREE.MeshBasicMaterial({ color: 0xbffcff, toneMapped: false }), NB)
+  bits.frustumCulled = false
+  pad.add(bits)
+  const bo = new THREE.Object3D()
+
+  // указатель «ЯРМАРКА ИНТЕРНЕТ»
+  const sg = new THREE.Group()
+  sg.position.set(-3.1, 0, PAD_Z - 0.2)
+  sg.rotation.y = 0.3
+  for (const sx of [-1, 1]) box(0.14, 2.0, 0.14, 0x7a4a2c, sx * 1.0, 1.0, -0.15, sg)
+  box(2.5, 0.9, 0.12, 0x4a2a14, 0, 1.75, 0, sg)
+  const pl = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 0.78), new THREE.MeshBasicMaterial({ map: woodSignTexture('ЯРМАРКА ИНТЕРНЕТ ➜', 640, 220, 78, '#9ff3ff', '#1c2250') }))
+  pl.position.set(0, 1.75, 0.07)
+  sg.add(pl)
+  g.add(sg)
+
+  const rnd = rng(5)
+  const drops = Array.from({ length: 22 }, () => ({ x: rnd() * 320, y: rnd() * 240, v: 40 + rnd() * 70, ch: rnd() > 0.5 ? '1' : '0' }))
+  let lastDraw = -1
+  const drawScreen = (t: number, on: number) => {
+    const W = 320
+    const H = 240
+    const bg = cg.createLinearGradient(0, 0, 0, H)
+    bg.addColorStop(0, on > 0.5 ? '#e8ffff' : '#0b1a4a')
+    bg.addColorStop(1, on > 0.5 ? '#7ae8ff' : '#06102e')
+    cg.fillStyle = bg
+    cg.fillRect(0, 0, W, H)
+    cg.font = '700 18px monospace'
+    cg.textAlign = 'center'
+    cg.fillStyle = on > 0.5 ? 'rgba(0,120,170,0.5)' : 'rgba(80,230,255,0.28)'
+    for (const d of drops) {
+      d.y += d.v / 24
+      if (d.y > H + 20) {
+        d.y = -10
+        d.x = rnd() * W
+      }
+      cg.fillText(d.ch, d.x, d.y)
     }
-    p.needsUpdate = true
-    cloth.computeVertexNormals()
+    // портал
+    cg.save()
+    cg.translate(W / 2, 104)
+    for (let i = 0; i < 4; i++) {
+      cg.rotate(t * (i % 2 ? -1 : 1) * 0.9)
+      cg.strokeStyle = i % 2 ? '#19d6a0' : '#59e0ff'
+      cg.lineWidth = 7 - i
+      cg.beginPath()
+      cg.arc(0, 0, 70 - i * 15, 0, Math.PI * 1.45)
+      cg.stroke()
+    }
+    cg.restore()
+    cg.fillStyle = on > 0.5 ? '#0a4a70' : '#ffffff'
+    cg.beginPath()
+    cg.arc(W / 2, 112, 7, 0, Math.PI * 2)
+    cg.fill()
+    cg.strokeStyle = on > 0.5 ? '#0a4a70' : '#ffffff'
+    cg.lineWidth = 5
+    cg.lineCap = 'round'
+    for (const r of [20, 33]) {
+      cg.beginPath()
+      cg.arc(W / 2, 112, r, Math.PI * 1.25, Math.PI * 1.75)
+      cg.stroke()
+    }
+    cg.font = `900 24px ${FONT}`
+    cg.fillStyle = on > 0.5 ? '#0a4a70' : '#9ff3ff'
+    cg.fillText('ЯРМАРКА ИНТЕРНЕТ', W / 2, 198)
+    if (Math.floor(t * 2) % 2 === 0) {
+      cg.font = `900 16px ${FONT}`
+      cg.fillStyle = on > 0.5 ? '#0a4a70' : '#ffe14a'
+      cg.fillText('▶ ВОЙТИ', W / 2, 224)
+    }
+    // строки развёртки
+    cg.fillStyle = 'rgba(0,0,0,0.12)'
+    for (let y = 0; y < H; y += 4) cg.fillRect(0, y, W, 1)
+    stex.needsUpdate = true
   }
-  return { g, update }
+  drawScreen(0, 0)
+
+  let on = 0
+  let onTarget = 0
+  const update = (t: number, dt: number, near: boolean) => {
+    on += (onTarget - on) * Math.min(1, dt * 6)
+    if (near && t - lastDraw > 1 / 24) {
+      lastDraw = t
+      drawScreen(t, on)
+    }
+    const k = 0.75 + 0.25 * Math.sin(t * 3) + on * 0.6
+    ringMat.opacity = Math.min(1, 0.55 * k)
+    discMat.opacity = 0.12 + 0.1 * Math.sin(t * 3) + on * 0.4
+    beamMat.opacity = 0.1 + 0.05 * Math.sin(t * 2) + on * 0.3
+    ring.rotation.y = t * 0.6
+    dots.forEach((d, i) => {
+      const w = Math.max(0, Math.sin(t * 4 - i * 0.55))
+      d.scale.y = 1 + w * 2.5
+      d.position.y = 0.04 + w * 0.1
+    })
+    leds.forEach((m, i) => m.color.setHex(Math.sin(t * 7 + i * 2) > 0.3 ? 0x9bffc0 : i === 0 ? 0xffb02e : 0x2fe07a))
+    for (let i = 0; i < NB; i++) {
+      const a = t * (0.8 + on * 2) + i * 2.4
+      const u = (t * (0.5 + on * 1.2) + i * 0.173) % 1
+      const r = 1.25 * (1 - u * 0.5)
+      bo.position.set(Math.cos(a) * r, u * 6, Math.sin(a) * r)
+      bo.rotation.set(t + i, t * 1.3, 0)
+      bo.scale.setScalar(Math.sin(u * Math.PI) * (1 + on))
+      bo.updateMatrix()
+      bits.setMatrixAt(i, bo.matrix)
+    }
+    bits.instanceMatrix.needsUpdate = true
+  }
+  return { g, update, setOn: (v: boolean) => (onTarget = v ? 1 : 0), padOffset: PAD_Z }
 }
 
 // ---------------------------------------------------------------- мир
@@ -1005,15 +1119,15 @@ export function buildWorld(): World {
     colliders.push({ type: 'cyl', x, z, r: GOAL.r + 0.1, top: GOAL.top, solid: true })
   }
 
-  // ---------------- флажок ----------------
-  const flagW = toWorld(FLAG.s, FLAG.lat)
-  const flagPos = new THREE.Vector3(flagW.x, GOAL.top, flagW.z)
-  const flag = buildFlag()
-  flag.g.position.copy(flagPos)
-  group.add(flag.g)
-  let flagJoy = false
-  updaters.push((t) => flag.update(t, flagJoy))
-  colliders.push({ type: 'cyl', x: flagW.x, z: flagW.z, r: 0.45, top: 1000, solid: true })
+  // ---------------- компьютер-телепорт (вместо флажка) ----------------
+  const compW = toWorld(FLAG.s, FLAG.lat)
+  const comp = buildComputer()
+  comp.g.position.set(compW.x, GOAL.top, compW.z)
+  group.add(comp.g)
+  const computerPos = new THREE.Vector3(compW.x, GOAL.top, compW.z + comp.padOffset)
+  updaters.push((t, dt, f) => comp.update(t, dt, Math.hypot(f.x - computerPos.x, f.z - computerPos.z) < 45))
+  colliders.push({ type: 'box', x: compW.x, z: compW.z, hw: 1.7, hd: 0.85, top: 1000, solid: true })
+  colliders.push({ type: 'box', x: compW.x + 2.2, z: compW.z, hw: 0.42, hd: 0.56, top: 1000, solid: true })
 
   // ---------------- чекпоинты: роутеры ----------------
   const routers = new Map<number, ReturnType<typeof buildRouter>>()
@@ -1134,107 +1248,63 @@ export function buildWorld(): World {
     const q = toWorld(GOAL.s, 0)
     bitPts.push(new THREE.Vector3(q.x + Math.cos(a) * 3.2, GOAL.top + 1.1, q.z + Math.sin(a) * 3.2))
   }
-  const BN = bitPts.length
-  const BIT_COLS = [0x8ff0ff, 0x8fffc4]
-  // ядро — светящийся «пакет данных»: кубик с нулями и единицами, вокруг — прозрачная «рамка-оболочка» и ореол
-  const core = new THREE.InstancedMesh(new THREE.BoxGeometry(0.44, 0.44, 0.44), new THREE.MeshBasicMaterial({ map: packetTexture(), toneMapped: false }), BN)
-  const shell = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(0.68, 0.68, 0.68),
-    new THREE.MeshBasicMaterial({
-      map: packetShellTexture(),
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-    }),
-    BN,
-  )
-  const haloPos = new Float32Array(BN * 3)
-  const haloCol = new Float32Array(BN * 3)
-  const haloGeo = new THREE.BufferGeometry()
-  haloGeo.setAttribute('position', new THREE.BufferAttribute(haloPos, 3))
-  haloGeo.setAttribute('color', new THREE.BufferAttribute(haloCol, 3))
-  const bitHalo = new THREE.Points(
-    haloGeo,
-    new THREE.PointsMaterial({ size: 2.1, map: glowTexture(), vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
-  )
-  const taken = new Array<boolean>(BN).fill(false)
-  const takenAt = new Array<number>(BN).fill(0)
-  const tcol = new THREE.Color()
-  const baseCols = bitPts.map((_, i) => new THREE.Color(BIT_COLS[i % 2]))
-  baseCols.forEach((c, i) => {
-    core.setColorAt(i, c)
-    shell.setColorAt(i, tcol.copy(c).multiplyScalar(1.1))
-  })
-  core.frustumCulled = shell.frustumCulled = bitHalo.frustumCulled = false
-  group.add(core, shell, bitHalo)
-  const bo = new THREE.Object3D()
-  const refreshBits = (t: number) => {
-    for (let i = 0; i < BN; i++) {
-      const since = t - takenAt[i]
-      // при сборе пакет «вспыхивает» и тает
-      const k = taken[i] ? Math.max(0, 1 - since / 0.22) * (1 + since * 3) : 1
-      const b = bitPts[i]
-      const y = b.y + Math.sin(t * 2.4 + i) * 0.12 + (taken[i] ? since * 2 : 0)
-      bo.position.set(b.x, y, b.z)
-      bo.rotation.set(0.5, t * 1.7 + i, 0.3)
-      bo.scale.setScalar(k * (1 + 0.06 * Math.sin(t * 5 + i)))
-      bo.updateMatrix()
-      core.setMatrixAt(i, bo.matrix)
-      bo.rotation.set(-0.35, -t * 1.1 - i, 0.55)
-      bo.scale.setScalar(k * (1 + 0.1 * Math.sin(t * 3 + i * 1.7)))
-      bo.updateMatrix()
-      shell.setMatrixAt(i, bo.matrix)
-      haloPos[i * 3] = b.x
-      haloPos[i * 3 + 1] = k > 0.01 ? y : -999
-      haloPos[i * 3 + 2] = b.z
-      const glow = k * (0.62 + 0.28 * Math.sin(t * 4 + i * 1.3))
-      haloCol[i * 3] = baseCols[i].r * glow
-      haloCol[i * 3 + 1] = baseCols[i].g * glow
-      haloCol[i * 3 + 2] = baseCols[i].b * glow
-    }
-    core.instanceMatrix.needsUpdate = true
-    shell.instanceMatrix.needsUpdate = true
-    haloGeo.attributes.position.needsUpdate = true
-    haloGeo.attributes.color.needsUpdate = true
-  }
-  updaters.push((t) => refreshBits(t))
-  refreshBits(0)
-
-  const collectBits = (p: THREE.Vector3) => {
-    const got: THREE.Vector3[] = []
-    for (let i = 0; i < BN; i++) {
-      if (taken[i]) continue
-      const b = bitPts[i]
-      if (Math.hypot(p.x - b.x, p.z - b.z) < 1.25 && Math.abs(p.y + 0.9 - b.y) < 1.5) {
-        taken[i] = true
-        takenAt[i] = nowT
-        got.push(b.clone())
-      }
-    }
-    return got
-  }
-  const resetBits = () => taken.fill(false)
+  const packets = new PacketField(bitPts, 0, terrainHeight)
+  group.add(packets.group)
+  updaters.push((t, dt) => packets.update(t, dt))
 
   const update = (t: number, dt: number, focus: THREE.Vector3) => {
     nowT = t
     for (const u of updaters) u(t, dt, focus)
   }
+  const clampPlayer = (p: THREE.Vector3, v: THREE.Vector3) => {
+    const s = -p.z
+    const cx = pathX(s)
+    const lat = p.x - cx
+    const bl = boundLeft(s)
+    const br = boundRight(s)
+    if (lat < -bl) {
+      p.x = cx - bl
+      if (v.x < 0) v.x = 0
+    } else if (lat > br) {
+      p.x = cx + br
+      if (v.x > 0) v.x = 0
+    }
+    if (s < -7) {
+      p.z = 7
+      if (v.z > 0) v.z = 0
+    }
+    if (s > LEVEL_END_S) {
+      p.z = -LEVEL_END_S
+      if (v.z < 0) v.z = 0
+    }
+  }
   return {
+    id: 'forest',
+    name: 'Лес Интернета',
     group,
     sky,
     colliders,
     update,
-    flagPos,
-    setFlagJoy: (on) => {
-      flagJoy = on
+    terrain: terrainHeight,
+    clampPlayer,
+    waterY: WATER_Y,
+    deathY: DEATH_Y,
+    freeCam: false,
+    fog: { color: 0xe3d6ff, near: 60, far: 300 },
+    camBlockers: [],
+    spawnPoint: (i) => {
+      const w = toWorld(CHECKPOINTS[i].s, 0)
+      return { x: w.x, z: w.z, facing: Math.PI }
     },
-    bitsTotal: BN,
-    collectBits,
-    resetBits,
+    computerPos,
+    setComputerOn: (on) => comp.setOn(on),
+    bitsTotal: packets.total,
+    collectBits: (p) => packets.collect(p),
+    resetBits: () => packets.reset(),
     activateCheckpoint: (i) => routers.get(i)?.setActive(true, nowT),
     resetCheckpoints: () => routers.forEach((r) => r.setActive(false, nowT)),
+    smashCrates: () => [],
+    onEnter: () => {},
   }
 }
 

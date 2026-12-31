@@ -1,29 +1,14 @@
 import * as THREE from 'three'
 import { createRaccoon, animateRaccoon, type RaccoonRig } from './raccoon'
 import { createAnimal, type AnimalRig } from './animals'
-import {
-  CHECKPOINTS,
-  DEATH_Y,
-  FINISH_S,
-  GOAL,
-  LEVEL_END_S,
-  SPAWN_S,
-  WATER_Y,
-  boundLeft,
-  boundRight,
-  buildWorld,
-  pathX,
-  pathYaw,
-  terrainHeight,
-  toWorld,
-  type Collider,
-  type World,
-} from './level'
-import { NPCS, type NpcDef } from './dialogs'
+import { CHECKPOINTS, FINISH_S, GOAL, buildWorld, pathYaw, toWorld, type Collider, type CrateHit, type LevelId, type World } from './level'
+import { buildFair } from './fair'
+import { COMPUTER_TOAST, INTRO_LINES, NPCS, type Line, type NpcDef } from './dialogs'
 import { Particles } from './particles'
 import { GameAudio } from './audio'
 import { clamp, lerp, lerpAngle, makeTextSprite } from './materials'
 import { Haptics, PadInput, type InputMode, type PadStyle } from './input'
+import { loadSave, resetSave, writeSave, type SaveData } from './save'
 
 export interface DialogState {
   name: string
@@ -38,23 +23,31 @@ export interface DialogState {
 }
 
 export interface ProgressState {
+  /** собрано пакетов на этом уровне / сколько всего лежит (постоянных) */
   bits: number
   total: number
+  /** прохождение учебного уровня, % */
   pct: number
+  /** ОБЩИЙ счётчик пакетов данных (валюта для магазинов) */
+  packets: number
+  level: LevelId
+  levelName: string
 }
 
-export interface FinishInfo {
-  bits: number
-  total: number
-  time: number
+export interface PromptState {
+  text: string
+  kind: 'talk' | 'use'
 }
 
 export interface GameCallbacks {
   onDialog: (s: DialogState | null) => void
-  onPrompt: (name: string | null) => void
+  onPrompt: (p: PromptState | null) => void
   onProgress: (p: ProgressState) => void
   onToast: (msg: string, ms?: number) => void
-  onFinish: (f: FinishInfo | null) => void
+  /** затемнение экрана при переходах между уровнями */
+  onFade: (alpha: number, ms: number) => void
+  /** плашка с названием уровня */
+  onLevelTitle: (title: string, sub: string) => void
   onLock?: (locked: boolean) => void
   /** вышли в главное меню (кнопка / Esc / Start) */
   onExit?: () => void
@@ -69,12 +62,27 @@ interface NpcRuntime {
   rig: AnimalRig
   pos: THREE.Vector3
   talked: boolean
-  marker: THREE.Sprite
   plate: THREE.Sprite
+  /** подсказки зайчика-учителя (по устройствам) */
   bubbles: Map<string, THREE.Sprite[]>
+  /** болтовня жителей ярмарки */
+  chat: THREE.Sprite[] | null
+  chatPh: number
   hopT: number
   hopY: number
   yaw: number
+  walkT: number
+  walkCyc: number
+  speed: number
+  moveYaw: number
+}
+
+interface DialogRun {
+  npc: NpcRuntime | null
+  lines: Line[]
+  idx: number
+  chars: number
+  acc: number
 }
 
 const STEP = 0.4
@@ -98,12 +106,15 @@ export class Game {
   private renderer: THREE.WebGLRenderer
   private scene = new THREE.Scene()
   private camera: THREE.PerspectiveCamera
-  private world: World
+  private world!: World
+  private level: LevelId
+  private worlds: Partial<Record<LevelId, World>> = {}
+  private npcLists: Partial<Record<LevelId, NpcRuntime[]>> = {}
+  private npcGroups: Partial<Record<LevelId, THREE.Group>> = {}
   private rig: RaccoonRig
-  private particles = new Particles(700)
+  private particles = new Particles(900)
   private sun: THREE.DirectionalLight
   audio = new GameAudio()
-  private npcs: NpcRuntime[] = []
   private last = performance.now()
   private time = 0
   private raf = 0
@@ -130,17 +141,21 @@ export class Game {
   private dustT = 0
   private introTurn = 0
   private inWater = false
+  private airT = 0
 
-  // прогресс уровня
-  private bits = 0
+  // сохранение и прогресс
+  private save: SaveData
+  /** пакеты, собранные в обучении: попадают в общий счётчик, когда уровень пройден */
+  private pending = 0
+  private levelBits = 0
+  private introPending: boolean
   private checkpoint = 0
   private lastPct = -1
-  private playTime = 0
-  private finished = false
-  private finishT = 0
-  private cheerNext = 0
-  private airT = 0
-  private cheerSpot = new THREE.Vector3()
+  private teleporting: { t0: number } | null = null
+  private arriveAt = -1
+  private digitize = 0
+  private tpT = 0
+  private snapCam = false
 
   // ввод
   private keys = new Set<string>()
@@ -174,16 +189,22 @@ export class Game {
   private padMove = { x: 0, y: 0 }
   private padJump = false
   private padStyleSent: PadStyle = 'xbox'
-  private finishShown = false
 
   // диалог
-  private dialog: { npc: NpcRuntime; idx: number; chars: number; acc: number } | null = null
-  private promptName: string | null = null
+  private dialog: DialogRun | null = null
+  private promptKey = ''
   private scheduled: { t: number; fn: () => void }[] = []
+
+  private get npcs(): NpcRuntime[] {
+    return this.npcLists[this.level] ?? []
+  }
 
   constructor(container: HTMLElement, cb: GameCallbacks) {
     this.container = container
     this.cb = cb
+    this.save = loadSave()
+    this.introPending = !this.save.tutorialDone
+    this.level = this.save.tutorialDone ? 'fair' : 'forest'
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
@@ -195,7 +216,6 @@ export class Game {
     container.appendChild(this.renderer.domElement)
 
     this.camera = new THREE.PerspectiveCamera(58, container.clientWidth / container.clientHeight, 0.1, 900)
-    this.scene.fog = new THREE.Fog(0xe3d6ff, 60, 300)
 
     // свет
     this.scene.add(new THREE.HemisphereLight(0xc9e6ff, 0x7bbf7a, 1.45))
@@ -213,16 +233,15 @@ export class Game {
     this.sun.shadow.normalBias = 0.05
     this.scene.add(this.sun, this.sun.target)
 
-    this.world = buildWorld()
-    this.scene.add(this.world.group)
     this.scene.add(this.particles.mesh)
 
     this.rig = createRaccoon()
     this.rig.root.scale.setScalar(0.85)
     this.scene.add(this.rig.root)
-    this.placeAtCheckpoint(0)
 
-    this.buildNpcs()
+    this.applyLevel(this.level)
+    this.placeAtSpawn(0)
+    this.resetCamera()
     this.emitProgress(true)
 
     window.addEventListener('resize', this.onResize)
@@ -247,49 +266,135 @@ export class Game {
     }
     this.onResize()
 
-    this.camFocus.set(this.pos.x, this.pos.y + 1.2, this.pos.z)
     this.haptics.mode = this.inputMode
     this.cb.onInputMode?.(this.inputMode, this.pad.style)
     if (location.search.includes('debug')) (window as unknown as { __game: Game }).__game = this
     this.raf = requestAnimationFrame(this.loop)
   }
 
+  // ---------------------------------------------------------------- уровни
+  /** мир строится при первом заходе */
+  private getWorld(id: LevelId): World {
+    let w = this.worlds[id]
+    if (w) return w
+    w = id === 'forest' ? buildWorld() : buildFair()
+    this.worlds[id] = w
+    w.group.visible = false
+    this.scene.add(w.group)
+    const ng = new THREE.Group()
+    ng.visible = false
+    this.scene.add(ng)
+    this.npcGroups[id] = ng
+    this.npcLists[id] = this.buildNpcs(id, w, ng)
+    return w
+  }
+
+  private applyLevel(id: LevelId) {
+    this.level = id
+    this.world = this.getWorld(id)
+    for (const k of Object.keys(this.worlds) as LevelId[]) {
+      this.worlds[k]!.group.visible = k === id
+      this.npcGroups[k]!.visible = k === id
+    }
+    const f = this.world.fog
+    this.scene.fog = new THREE.Fog(f.color, f.near, f.far)
+    this.world.onEnter()
+  }
+
+  private resetCamera() {
+    const free = this.world.freeCam
+    this.camYaw = free ? 0 : 1
+    this.camOff = 0
+    this.camPitch = free ? 0.4 : 0.36
+    this.camDistTarget = free ? 9.4 : 8.8
+    this.camFocus.set(this.pos.x, this.pos.y + 1.2, this.pos.z)
+    this.snapCam = true
+  }
+
+  private switchLevel(id: LevelId) {
+    this.applyLevel(id)
+    this.checkpoint = 0
+    this.levelBits = 0
+    this.scheduled = []
+    this.dialog = null
+    this.cb.onDialog(null)
+    this.placeAtSpawn(0)
+    this.resetCamera()
+    this.emitProgress(true)
+  }
+
   // ---------------------------------------------------------------- API
+  /** есть ли сохранённый прогресс (пройдено обучение) */
+  get hasSave() {
+    return this.save.tutorialDone
+  }
+  get packetsTotal() {
+    return this.save.packets + this.pending
+  }
+  get levelId(): LevelId {
+    return this.level
+  }
+
   start() {
     if (this.mode === 'play') return
     this.mode = 'play'
     this.audio.init()
     this.requestLock()
-    this.camDistTarget = 8.8
+    const free = this.world.freeCam
+    this.camDistTarget = free ? 9.4 : 8.8
     this.introTurn = 1.1
-    this.camPitch = 0.36
+    this.camPitch = free ? 0.4 : 0.36
     this.camOff = 0
-    this.cb.onToast(`Беги вперёд по лесу к флажку! ${this.jumpHint()}`, 4200)
+    if (this.level === 'fair') {
+      this.cb.onLevelTitle(this.world.name, 'Площадь праздника')
+      this.cb.onToast('Собирай пакеты данных и разбивай ящики. Лавки пока закрыты — ярмарка ещё не началась!', 5200)
+    } else if (this.introPending) {
+      this.introPending = false
+      this.startMonologue()
+    } else {
+      this.cb.onToast(`Беги вперёд по лесу к компьютеру! ${this.jumpHint()}`, 4200)
+    }
   }
-  restart() {
-    this.finishShown = false
+
+  /** новая игра: сброс сохранения, обучающий уровень */
+  newGame() {
+    if (this.mode === 'play') return
+    this.save = resetSave()
+    this.pending = 0
+    this.introPending = true
+    this.teleporting = null
+    this.arriveAt = -1
+    this.digitize = 0
+    this.cb.onFade(0, 0)
+    if (this.level !== 'forest') this.switchLevel('forest')
+    else this.resetForest()
+    this.start()
+  }
+
+  /** перезапуск учебного уровня (пакеты, не засчитанные в общий счёт, пропадают) */
+  private resetForest() {
     this.world.resetCheckpoints()
-    this.finished = false
-    this.world.setFlagJoy(false)
+    this.world.setComputerOn(false)
     this.world.resetBits()
-    this.bits = 0
+    this.levelBits = 0
+    this.pending = 0
     this.checkpoint = 0
-    this.playTime = 0
     this.scheduled = []
+    this.teleporting = null
+    this.arriveAt = -1
+    this.digitize = 0
     this.dialog = null
     this.cb.onDialog(null)
-    this.cb.onFinish(null)
+    this.cb.onFade(0, 0)
     for (const n of this.npcs) n.talked = false
-    this.placeAtCheckpoint(0)
-    this.camFocus.set(this.pos.x, this.pos.y + 1.2, this.pos.z)
-    this.camOff = 0
-    this.camPitch = 0.36
-    this.camDistTarget = 8.8
+    this.placeAtSpawn(0)
+    this.resetCamera()
     this.introTurn = 0.6
     this.audio.setMusicLevel(0.55)
     this.emitProgress(true)
   }
-  /** выйти в главное меню: сброс уровня, камера возвращается к титульному виду */
+
+  /** выйти в главное меню: учебный уровень сбрасывается, на ярмарке всё остаётся как есть */
   exitToMenu() {
     if (this.mode !== 'play') return
     this.mode = 'title'
@@ -299,9 +404,19 @@ export class Game {
     this.stick.y = 0
     this.jumpHeld = false
     this.haptics.stop()
-    this.restart()
+    if (this.teleporting) {
+      // прервали телепорт — возвращаем всё на место
+      this.teleporting = null
+      this.digitize = 0
+      this.world.setComputerOn(false)
+      this.cb.onFade(0, 0)
+      this.scheduled = []
+    }
+    this.dialog = null
+    this.cb.onDialog(null)
+    if (this.level === 'forest') this.resetForest()
     this.introTurn = 0
-    this.promptName = null
+    this.promptKey = ''
     this.cb.onPrompt(null)
     this.cb.onExit?.()
   }
@@ -319,7 +434,9 @@ export class Game {
   private fmt(t: string) {
     const m = this.inputMode
     const j = jumpName(m, this.pad.style)
-    return t.replace('{JUMP}', m === 'keyboard' ? j : `кнопку ${j}`)
+    return t
+      .replace('{JUMP}', m === 'keyboard' ? j : `кнопку ${j}`)
+      .replace('{PACKETS}', String(this.save.packets + this.pending))
   }
   private setInputMode(m: InputMode) {
     if (m === this.inputMode && this.padStyleSent === this.pad.style) return
@@ -367,11 +484,6 @@ export class Game {
       this.exitToMenu()
       return
     }
-    if (this.finishShown) {
-      this.padJump = f.jumpHeld // не прыгать от удержанной кнопки после «играть снова»
-      if (f.jumpPressed) this.restart()
-      return
-    }
     this.padMove.x = f.mx
     this.padMove.y = f.my
     if (f.jumpHeld !== this.padJump) {
@@ -381,10 +493,7 @@ export class Game {
     if (f.poundPressed) this.poundQueued = true
     if (f.talkPressed) this.interactQueued = true
     if (f.cx || f.cy) this.rotateCamera(f.cx * 2.4 * dt, f.cy * 1.5 * dt)
-    if (f.camRot) {
-      this.camOff = clamp(this.camOff + f.camRot * dt * 2, -1.6, 1.6)
-      this.camIdle = 0
-    }
+    if (f.camRot) this.addCamOff(f.camRot * dt * 2)
   }
   setStick(x: number, y: number) {
     this.stick.x = x
@@ -401,8 +510,7 @@ export class Game {
     this.poundQueued = true
   }
   rotateCamera(dx: number, dy: number) {
-    this.camOff = clamp(this.camOff - dx, -1.6, 1.6)
-    this.camIdle = 0
+    this.addCamOff(-dx)
     this.camPitch = clamp(this.camPitch + dy, -0.05, 1.25)
   }
   setMuted(m: boolean) {
@@ -411,9 +519,14 @@ export class Game {
   /** для отладки: телепорт по уровню */
   debugTeleport(s: number, lat = 0, y?: number) {
     const w = toWorld(s, lat)
-    this.pos.set(w.x, y ?? terrainHeight(w.x, w.z), w.z)
+    this.pos.set(w.x, y ?? this.world.terrain(w.x, w.z), w.z)
     this.vel.set(0, 0, 0)
     this.camFocus.set(this.pos.x, this.pos.y + 1.2, this.pos.z)
+  }
+
+  /** для отладки: перейти на уровень */
+  debugLevel(id: LevelId) {
+    this.switchLevel(id)
   }
 
   dispose() {
@@ -537,41 +650,49 @@ export class Game {
   }
 
   // ---------------------------------------------------------------- NPC
-  private buildNpcs() {
+  private buildNpcs(id: LevelId, world: World, group: THREE.Group): NpcRuntime[] {
+    const list: NpcRuntime[] = []
     for (const def of NPCS) {
-      const rig = createAnimal(def.kind)
-      const gy = this.groundAt(def.x, def.z, 80).h
-      rig.root.position.set(def.x, gy, def.z)
+      if (def.level !== id) continue
+      const rig = createAnimal(def.kind, def.outfit)
+      let x = def.x
+      let z = def.z
+      if (def.walk) {
+        x = def.walk.cx + def.walk.rx * Math.cos(def.walk.ph)
+        z = def.walk.cz + def.walk.rz * Math.sin(def.walk.ph)
+      }
+      const gy = world.terrain(x, z)
+      rig.root.position.set(x, gy, z)
       rig.root.rotation.y = def.face
-      this.scene.add(rig.root)
+      group.add(rig.root)
 
       const plate = makeTextSprite(`${def.species} ${def.name}`, { color: def.color, bg: 'rgba(20,16,60,0.78)', border: def.color, size: 40 })
       plate.scale.multiplyScalar(1.3)
-      plate.position.set(def.x, gy + rig.height + 0.45, def.z)
-      this.scene.add(plate)
+      plate.position.set(x, gy + rig.height + 0.45, z)
+      group.add(plate)
 
-      const marker = makeTextSprite('!', { color: '#ffe14a', size: 90 })
-      marker.scale.multiplyScalar(1.5)
-      marker.visible = false
-      this.scene.add(marker)
-
-      const bubbles = new Map<string, THREE.Sprite[]>()
-      this.npcs.push({
+      list.push({
         def,
         rig,
-        pos: new THREE.Vector3(def.x, gy, def.z),
+        pos: new THREE.Vector3(x, gy, z),
         talked: false,
-        marker,
         plate,
-        bubbles,
+        bubbles: new Map(),
+        chat: null,
+        chatPh: Math.random() * 12,
         hopT: Math.random() * 3,
         hopY: 0,
         yaw: def.face,
+        walkT: 0,
+        walkCyc: 0,
+        speed: 0,
+        moveYaw: def.face,
       })
     }
+    return list
   }
 
-  /** реплики-пузыри над зайчиком: «ПРОБЕЛ» / «A» / «ПРЫЖОК» — по текущему устройству */
+  /** реплики-пузыри над зайчиком-учителем: «ПРОБЕЛ» / «A» / «ПРЫЖОК» — по текущему устройству */
   private bubbleSet(n: NpcRuntime): THREE.Sprite[] {
     const key = this.inputMode === 'gamepad' ? `gamepad:${this.pad.style}` : this.inputMode
     let set = n.bubbles.get(key)
@@ -580,7 +701,7 @@ export class Game {
         const b = makeTextSprite(txt, { color: '#2b2090', bg: 'rgba(255,255,255,0.96)', border: '#ffc83a', size: 46 })
         b.scale.multiplyScalar(1.7)
         b.visible = false
-        this.scene.add(b)
+        this.npcGroups[this.level]!.add(b)
         return b
       })
       n.bubbles.set(key, set)
@@ -588,40 +709,83 @@ export class Game {
     return set
   }
 
+  /** болтовня жителей ярмарки: короткие пузыри над головой */
+  private chatSet(n: NpcRuntime): THREE.Sprite[] {
+    if (!n.chat) {
+      n.chat = (n.def.chatter ?? []).map((txt) => {
+        const b = makeTextSprite(txt, { color: '#2b2090', bg: 'rgba(255,255,255,0.96)', border: n.def.color, size: 40 })
+        b.scale.multiplyScalar(1.1)
+        b.visible = false
+        this.npcGroups[this.level]!.add(b)
+        return b
+      })
+    }
+    return n.chat
+  }
+
   private emitProgress(force = false) {
-    const s = clamp(-this.pos.z, 0, FINISH_S)
-    const pct = this.finished ? 100 : Math.floor((s / FINISH_S) * 100)
+    const pct = this.level === 'forest' ? Math.floor((clamp(-this.pos.z, 0, FINISH_S) / FINISH_S) * 100) : 0
     if (!force && pct === this.lastPct && !this._bitsDirty) return
     this._bitsDirty = false
     this.lastPct = pct
-    this.cb.onProgress({ bits: this.bits, total: this.world.bitsTotal, pct })
+    this.cb.onProgress({
+      bits: this.levelBits,
+      total: this.world.bitsTotal,
+      pct,
+      packets: this.save.packets + this.pending,
+      level: this.level,
+      levelName: this.world.name,
+    })
   }
   private _bitsDirty = false
 
   private updateNpcs(dt: number) {
     const t = this.time
+    const play = this.mode === 'play'
     let nearest: NpcRuntime | null = null
     let nd = 3.6
+    const chatters: { n: NpcRuntime; d: number }[] = []
+    const k10 = 1 - Math.exp(-10 * dt)
     for (const n of this.npcs) {
+      const def = n.def
+      const rig = n.rig
+      const talkingToMe = this.dialog?.npc === n
+
+      // прогулка по маршруту (во время разговора стоит)
+      let moving = 0
+      if (def.walk && !talkingToMe) {
+        const w = def.walk
+        n.walkT += dt
+        const ph = w.ph + n.walkT * w.w
+        const nx = w.cx + w.rx * Math.cos(ph)
+        const nz = w.cz + w.rz * Math.sin(ph)
+        const vx = (nx - n.pos.x) / Math.max(dt, 1e-4)
+        const vz = (nz - n.pos.z) / Math.max(dt, 1e-4)
+        n.pos.x = nx
+        n.pos.z = nz
+        moving = Math.hypot(vx, vz)
+        if (moving > 0.25) n.moveYaw = Math.atan2(vx, vz)
+      }
+      n.speed = lerp(n.speed, moving, 1 - Math.exp(-8 * dt))
+
       const dx = this.pos.x - n.pos.x
       const dz = this.pos.z - n.pos.z
       const d = Math.hypot(dx, dz)
-      if (Math.abs(this.pos.y - n.pos.y) < 3 && d < nd && this.mode === 'play' && !this.finished) {
+      if (Math.abs(this.pos.y - n.pos.y) < 3 && d < nd && play && !this.teleporting) {
         nearest = n
         nd = d
       }
-      const rig = n.rig
-      const talkingToMe = this.dialog?.npc === n
-      // поворот к игроку
+      // поворот: по ходу движения / к игроку
       const want = Math.atan2(dx, dz)
-      if (d < 14 || talkingToMe) n.yaw = lerpAngle(n.yaw, want, 1 - Math.exp(-6 * dt))
-      else n.yaw = lerpAngle(n.yaw, n.def.face, 1 - Math.exp(-2 * dt))
+      if (def.walk && n.speed > 0.4) n.yaw = lerpAngle(n.yaw, n.moveYaw, 1 - Math.exp(-8 * dt))
+      else if (d < 14 || talkingToMe) n.yaw = lerpAngle(n.yaw, want, 1 - Math.exp(-6 * dt))
+      else n.yaw = lerpAngle(n.yaw, def.face, 1 - Math.exp(-2 * dt))
       rig.root.rotation.y = n.yaw
 
       // прыжки
       let hy = 0
       let sq = 1
-      if (n.def.hops) {
+      if (def.hops) {
         n.hopT += dt
         const period = 2.2
         const u = (n.hopT % period) / 0.55
@@ -632,8 +796,17 @@ export class Game {
           sq = 1 - Math.sin(((u - 1) / 0.35) * Math.PI) * 0.12
         }
       }
+      // шаги
+      n.walkCyc += dt * n.speed * 3.4
+      const sk = Math.min(1, n.speed / 1.4)
+      const sw = Math.sin(n.walkCyc) * sk * 0.75
+      if (rig.legs.length === 2) {
+        rig.legs[0].rotation.x = sw
+        rig.legs[1].rotation.x = -sw
+      }
+      hy += Math.abs(Math.sin(n.walkCyc)) * 0.07 * sk
       n.hopY = hy
-      rig.root.position.y = n.pos.y + hy
+      rig.root.position.set(n.pos.x, n.pos.y + hy, n.pos.z)
       const breathe = Math.sin(t * 2 + n.pos.x) * 0.015
       rig.body.scale.set(1 / Math.sqrt(sq + breathe), sq + breathe, 1 / Math.sqrt(sq + breathe))
 
@@ -645,11 +818,14 @@ export class Game {
       rig.head.rotation.y = lerp(rig.head.rotation.y, hty, 1 - Math.exp(-8 * dt))
       rig.head.rotation.x = lerp(rig.head.rotation.x, htx, 1 - Math.exp(-8 * dt))
 
-      // руки: зовёт и машет — «прыгай!»
-      const near = d < 16
-      const wave = near ? -(2.4 + Math.sin(t * 9 + n.pos.x) * 0.3) : -0.16
-      rig.armR.rotation.z = lerp(rig.armR.rotation.z, wave, 1 - Math.exp(-10 * dt))
-      rig.armL.rotation.z = lerp(rig.armL.rotation.z, talkingToMe ? 0.7 + Math.sin(t * 6) * 0.2 : near ? 2.2 + Math.sin(t * 9 + 1) * 0.3 : 0.16, 1 - Math.exp(-10 * dt))
+      // руки: зайчик-учитель зовёт и машет, остальные — размахивают при ходьбе и жестикулируют в разговоре
+      const calling = def.id === 'rabbit' && d < 16
+      const tzR = calling ? -(2.4 + Math.sin(t * 9 + n.pos.x) * 0.3) : -0.16
+      const tzL = talkingToMe ? 0.7 + Math.sin(t * 6) * 0.2 : calling ? 2.2 + Math.sin(t * 9 + 1) * 0.3 : 0.16
+      rig.armR.rotation.z = lerp(rig.armR.rotation.z, tzR, k10)
+      rig.armL.rotation.z = lerp(rig.armL.rotation.z, tzL, k10)
+      rig.armR.rotation.x = lerp(rig.armR.rotation.x, -sw * 0.9, k10)
+      rig.armL.rotation.x = lerp(rig.armL.rotation.x, sw * 0.9, k10)
       if (rig.tail) rig.tail.rotation.z = Math.sin(t * 2.5 + n.pos.z) * 0.15
 
       // подписи
@@ -657,10 +833,10 @@ export class Game {
       n.plate.position.set(n.pos.x, topY + 0.35, n.pos.z)
       const pm = n.plate.material as THREE.SpriteMaterial
       pm.opacity = clamp((16 - d) / 4, 0, 1)
-      n.plate.visible = pm.opacity > 0.02 && this.mode === 'play'
-      // реплика-пузырь над зайчиком
-      if (n.def.id === 'rabbit') {
-        const showB = this.mode === 'play' && !this.dialog && !this.finished && d < 22
+      n.plate.visible = pm.opacity > 0.02 && play
+      // реплика-пузырь над зайчиком-учителем
+      if (def.id === 'rabbit') {
+        const showB = play && !this.dialog && d < 22
         const cur = this.bubbleSet(n)
         const bi = Math.floor(t / 2.4) % cur.length
         n.bubbles.forEach((set) => set.forEach((b) => (b.visible = false)))
@@ -669,13 +845,28 @@ export class Game {
           b.visible = true
           b.position.set(n.pos.x, topY + 1.25 + Math.sin(t * 4) * 0.06, n.pos.z)
         }
+      } else if (def.chatter && play && !this.dialog && !this.teleporting && d < 15) {
+        chatters.push({ n, d })
+      } else if (n.chat) {
+        n.chat.forEach((b) => (b.visible = false))
       }
     }
-    const name = nearest && !this.dialog ? `${nearest.def.species} ${nearest.def.name}` : null
-    if (name !== this.promptName) {
-      this.promptName = name
-      this.cb.onPrompt(name)
-    }
+    // болтовня: одновременно не больше трёх пузырей — у ближайших жителей
+    chatters.sort((a, b) => a.d - b.d)
+    chatters.forEach(({ n }, i) => {
+      const set = this.chatSet(n)
+      set.forEach((b) => (b.visible = false))
+      if (i >= 3 || set.length === 0) return
+      const per = 3.4
+      const u = (t + n.chatPh) % (per * set.length)
+      const bi = Math.floor(u / per)
+      if (u - bi * per < 2.7) {
+        const b = set[bi]
+        b.visible = true
+        const topY = n.pos.y + n.hopY + n.rig.height
+        b.position.set(n.pos.x, topY + 1.15 + Math.sin(t * 3 + n.chatPh) * 0.05, n.pos.z)
+      }
+    })
     return nearest
   }
 
@@ -686,34 +877,44 @@ export class Game {
       this.cb.onDialog(null)
       return
     }
-    const line = d.npc.def.lines[d.idx]
+    const line = d.lines[d.idx]
     const text = this.fmt(line.t)
+    const npc = d.npc?.def
+    const me = !!line.me || !npc
     this.cb.onDialog({
-      name: line.me ? 'Лугаком' : d.npc.def.name,
-      species: line.me ? 'Енот' : d.npc.def.species,
-      color: line.me ? '#7fb0ff' : d.npc.def.color,
+      name: me ? 'Лугаком' : npc!.name,
+      species: me ? 'Енот' : npc!.species,
+      color: me ? '#7fb0ff' : npc!.color,
       shown: text.slice(0, d.chars),
       full: text,
       done: d.chars >= text.length,
       page: d.idx + 1,
-      pages: d.npc.def.lines.length,
-      me: !!line.me,
+      pages: d.lines.length,
+      me,
     })
   }
 
   private startDialog(n: NpcRuntime) {
-    this.dialog = { npc: n, idx: 0, chars: 0, acc: 0 }
+    this.dialog = { npc: n, lines: n.def.lines, idx: 0, chars: 0, acc: 0 }
     this.audio.talkStart()
     this.haptics.talk()
     this.cb.onPrompt(null)
-    this.promptName = null
+    this.promptKey = ''
+    this.emitDialog()
+  }
+
+  /** монолог Лугакома в начале новой игры */
+  private startMonologue() {
+    this.dialog = { npc: null, lines: INTRO_LINES, idx: 0, chars: 0, acc: 0 }
+    this.audio.talkStart()
+    this.haptics.talk()
     this.emitDialog()
   }
 
   private advanceDialog() {
     const d = this.dialog
     if (!d) return
-    const line = d.npc.def.lines[d.idx]
+    const line = d.lines[d.idx]
     const text = this.fmt(line.t)
     if (d.chars < text.length) {
       d.chars = text.length
@@ -723,7 +924,7 @@ export class Game {
     d.idx++
     d.chars = 0
     d.acc = 0
-    if (d.idx >= d.npc.def.lines.length) {
+    if (d.idx >= d.lines.length) {
       this.endDialog()
     } else {
       this.audio.talkStart()
@@ -735,14 +936,18 @@ export class Game {
     const n = this.dialog!.npc
     this.dialog = null
     this.cb.onDialog(null)
-    n.talked = true
     this.audio.star()
-    this.particles.burst(n.pos.x, n.pos.y + n.rig.height + 0.6, n.pos.z, 22, 4, [0xffe14a, 0xfff6a0, 0xffffff, 0xff9ad2], 0.2, 1.0, 4, -6)
+    if (n) {
+      n.talked = true
+      this.particles.burst(n.pos.x, n.pos.y + n.rig.height + 0.6, n.pos.z, 22, 4, [0xffe14a, 0xfff6a0, 0xffffff, 0xff9ad2], 0.2, 1.0, 4, -6)
+    } else if (this.level === 'forest') {
+      this.cb.onToast(`Беги вперёд по лесу к компьютеру! ${this.jumpHint()}`, 4200)
+    }
   }
 
   // ---------------------------------------------------------------- физика
   groundAt(x: number, z: number, feetY: number): { h: number; c: Collider | null } {
-    let h = terrainHeight(x, z)
+    let h = this.world.terrain(x, z)
     let best: Collider | null = null
     for (const c of this.world.colliders) {
       if (c.top > feetY + STEP + 3 && !c.profile) continue
@@ -848,9 +1053,9 @@ export class Game {
     }
   }
 
-  private placeAtCheckpoint(i: number) {
-    const w = toWorld(CHECKPOINTS[i].s, i === 0 ? 0 : 0.0)
-    this.pos.set(w.x, terrainHeight(w.x, w.z), w.z)
+  private placeAtSpawn(i: number) {
+    const sp = this.world.spawnPoint(i)
+    this.pos.set(sp.x, this.world.terrain(sp.x, sp.z), sp.z)
     this.vel.set(0, 0, 0)
     this.grounded = true
     this.pounding = false
@@ -858,13 +1063,13 @@ export class Game {
     this.flipping = false
     this.spin = 0
     this.chain = 0
-    this.facing = Math.PI
+    this.facing = sp.facing
   }
 
   private respawn() {
-    this.particles.burst(this.pos.x, WATER_Y + 0.2, this.pos.z, 30, 4, [0x8feaff, 0xffffff], 0.25, 0.9, 7)
+    this.particles.burst(this.pos.x, this.world.waterY + 0.2, this.pos.z, 30, 4, [0x8feaff, 0xffffff], 0.25, 0.9, 7)
     this.audio.splash()
-    this.placeAtCheckpoint(this.checkpoint)
+    this.placeAtSpawn(this.checkpoint)
     this.camFocus.set(this.pos.x, this.pos.y + 1.2, this.pos.z)
     this.cb.onToast('Бульк! Лугаком вернулся на чекпоинт.', 2200)
   }
@@ -873,7 +1078,7 @@ export class Game {
     const p = this.pos
     const v = this.vel
     const now = this.time
-    const canControl = this.mode === 'play' && !this.dialog && !this.finished
+    const canControl = this.mode === 'play' && !this.dialog && !this.teleporting
     const k = this.keys
 
     let ix = 0
@@ -891,18 +1096,7 @@ export class Game {
     const cy = Math.cos(this.camYaw)
     let wx = -sy * iz + cy * ix
     let wz = -cy * iz - sy * ix
-    // автоматически подходим к месту ликования у флажка
-    let arrived = false
-    if (this.finished) {
-      const dx = this.cheerSpot.x - p.x
-      const dz = this.cheerSpot.z - p.z
-      const d = Math.hypot(dx, dz)
-      if (d > 0.35 && this.time - this.finishT < 3) {
-        wx = (dx / d) * Math.min(1, d)
-        wz = (dz / d) * Math.min(1, d)
-      } else arrived = true
-    }
-    const maxSp = 8.4 * (this.finished ? 0.55 : 1)
+    const maxSp = 8.4
     const hasIn = Math.hypot(wx, wz) > 0.05
     const acc = (this.grounded ? (hasIn ? 52 : 40) : hasIn ? 24 : 3) * dt
     if (this.pounding) {
@@ -917,21 +1111,8 @@ export class Game {
     if (this.introTurn > 0) {
       this.introTurn -= dt
       this.facing = lerpAngle(this.facing, Math.PI, 1 - Math.exp(-6 * dt))
-    } else if (hs > 0.6 && !this.pounding && (canControl || this.finished)) {
+    } else if (hs > 0.6 && !this.pounding && canControl) {
       this.facing = lerpAngle(this.facing, Math.atan2(v.x, v.z), 1 - Math.exp(-16 * dt))
-    } else if (this.finished && arrived) {
-      this.facing = lerpAngle(this.facing, this.camYaw, 1 - Math.exp(-8 * dt))
-    }
-
-    // ---- ликование: подпрыгивает на месте
-    if (this.finished && arrived && this.grounded && now >= this.cheerNext) {
-      v.y = 9.6
-      this.grounded = false
-      this.jumping = false
-      this.airT = 0
-      this.cheerNext = now + 0.85
-      this.squashV = 6
-      this.audio.jump(2)
     }
 
     // ---- прыжок
@@ -970,29 +1151,8 @@ export class Game {
     p.z += v.z * dt
     this.resolveSolids()
 
-    // ---- границы коридора
-    {
-      const s = -p.z
-      const cx = pathX(s)
-      const lat = p.x - cx
-      const bl = boundLeft(s)
-      const br = boundRight(s)
-      if (lat < -bl) {
-        p.x = cx - bl
-        if (v.x < 0) v.x = 0
-      } else if (lat > br) {
-        p.x = cx + br
-        if (v.x > 0) v.x = 0
-      }
-      if (s < -7) {
-        p.z = 7
-        if (v.z > 0) v.z = 0
-      }
-      if (s > LEVEL_END_S) {
-        p.z = -LEVEL_END_S
-        if (v.z < 0) v.z = 0
-      }
-    }
+    // ---- границы уровня
+    this.world.clampPlayer(p, v)
 
     // ---- вертикаль
     let g = this.groundAt(p.x, p.z, p.y)
@@ -1033,18 +1193,16 @@ export class Game {
           this.flipping = false
         }
       }
-      // кувырок радости — полный оборот за время прыжка
-      if (this.finished && !this.pounding) this.spin = clamp(this.airT / 0.56, 0, 1) * Math.PI * 2
     }
 
     // вода (река)
-    if (p.y < WATER_Y && !this.inWater) {
+    if (p.y < this.world.waterY && !this.inWater) {
       this.inWater = true
-      this.particles.burst(p.x, WATER_Y + 0.1, p.z, 22, 3.5, [0x8feaff, 0xffffff], 0.22, 0.8, 6)
+      this.particles.burst(p.x, this.world.waterY + 0.1, p.z, 22, 3.5, [0x8feaff, 0xffffff], 0.22, 0.8, 6)
       this.audio.splash()
       this.haptics.splash()
-    } else if (p.y > WATER_Y + 0.4) this.inWater = false
-    if (p.y < DEATH_Y) this.respawn()
+    } else if (p.y > this.world.waterY + 0.4) this.inWater = false
+    if (p.y < this.world.deathY) this.respawn()
 
     // пыль при беге
     if (this.grounded && hs > 5.2) {
@@ -1063,6 +1221,10 @@ export class Game {
     const v = this.vel
     const now = this.time
     const wasPound = this.pounding
+    if (wasPound) {
+      const hits = this.world.smashCrates(p, c)
+      if (hits.length) this.onCratesBroken(hits)
+    }
     this.grounded = true
     this.jumping = false
     this.flipping = false
@@ -1104,36 +1266,54 @@ export class Game {
     if (Math.hypot(v.x, v.z) < 1.5) this.chain = 0
   }
 
-  // ---------------------------------------------------------------- финиш
-  private startFinish() {
-    this.finished = true
-    this.finishT = this.time
-    this.cheerNext = this.time + 0.5
-    const fp = this.world.flagPos
-    this.cheerSpot.set(fp.x - 2.3, fp.y, fp.z + 1.5)
-    this.world.setFlagJoy(true)
-    this.audio.star()
+  // ---------------------------------------------------------------- ящики
+  private onCratesBroken(hits: CrateHit[]) {
+    for (const h of hits) {
+      this.particles.burst(h.x, h.y + 0.5, h.z, 30, 5.5, [0xc28d54, 0x8a5a2c, 0xe0b070, 0x6b4423], 0.24, 0.95, 5.5, -16)
+      this.particles.burst(h.x, h.y + 0.7, h.z, 14, 4, [0x59e0ff, 0xffffff, 0x9fffd8], 0.15, 0.7, 4.5, -6)
+    }
+    this.audio.crate()
+    this.haptics.pound()
+    this.shake = Math.max(this.shake, 0.6)
+    this.cb.onToast(`Ящик разбит! Из него посыпались пакеты данных: +${hits.reduce((s, h) => s + h.n, 0)} ◆ рядом`, 2200)
+  }
+
+  // ---------------------------------------------------------------- телепорт
+  private startTeleport() {
+    this.teleporting = { t0: this.time }
+    this.world.setComputerOn(true)
+    this.audio.teleport()
     this.haptics.finish()
-    this.audio.setMusicLevel(0.4)
-    this.emitProgress(true)
-    for (let i = 0; i < 12; i++) {
-      this.scheduled.push({
-        t: this.time + 0.2 + i * 0.4,
-        fn: () => {
-          const a = Math.random() * Math.PI * 2
-          const r = 1.5 + Math.random() * 4
-          const cols = [0xff5fa8, 0x59e0ff, 0xffe14a, 0x7dffb0, 0xb48cff, 0x1d4be8, 0x19d6a0]
-          this.particles.burst(fp.x + Math.cos(a) * r, fp.y + 3 + Math.random() * 4, fp.z + Math.sin(a) * r, 44, 6, cols, 0.26, 1.4, 2, -5)
-          if (i % 2 === 0) this.audio.star()
-        },
-      })
+    this.cb.onPrompt(null)
+    this.promptKey = ''
+    this.cb.onToast(COMPUTER_TOAST, 2400)
+    this.scheduled.push({ t: this.time + 0.95, fn: () => this.cb.onFade(1, 450) })
+    this.scheduled.push({ t: this.time + 1.5, fn: () => this.arriveAtFair() })
+  }
+
+  private arriveAtFair() {
+    if (!this.teleporting) return
+    // пакеты из обучения попадают в общий счётчик, обучение отмечено как пройденное
+    this.save.packets += this.pending
+    this.pending = 0
+    this.save.tutorialDone = true
+    writeSave(this.save)
+    this.teleporting = null
+    this.world.setComputerOn(false)
+    this.switchLevel('fair')
+    this.arriveAt = this.time
+    this.digitize = 1
+    this.introTurn = 0.8
+    this.audio.star()
+    this.cb.onFade(0, 900)
+    this.cb.onLevelTitle(this.world.name, 'Площадь праздника')
+    for (let i = 0; i < 40; i++) {
+      const a = Math.random() * Math.PI * 2
+      this.particles.emit(this.pos.x, this.pos.y + 0.2, this.pos.z, Math.cos(a) * 3, 2 + Math.random() * 4, Math.sin(a) * 3, 1, 0.16, i % 2 ? 0x59e0ff : 0xffffff, -2)
     }
     this.scheduled.push({
-      t: this.time + 2.4,
-      fn: () => {
-        this.finishShown = true
-        this.cb.onFinish({ bits: this.bits, total: this.world.bitsTotal, time: this.playTime })
-      },
+      t: this.time + 3.2,
+      fn: () => this.cb.onToast('Ярмарка ещё не началась: лавки закрыты. Собирай пакеты данных и разбивай ящики!', 5200),
     })
   }
 
@@ -1149,6 +1329,11 @@ export class Game {
     this.renderer.render(this.scene, this.camera)
   }
 
+  private addCamOff(d: number) {
+    this.camOff = this.world.freeCam ? this.camOff + d : clamp(this.camOff + d, -1.6, 1.6)
+    this.camIdle = 0
+  }
+
   private update(dt: number) {
     this.pollPad(dt)
     // отложенные события
@@ -1160,15 +1345,13 @@ export class Game {
       }
     }
 
-    // камера: следует вдоль тропы, мышь/клавиши — лёгкий поворот, потом возвращается
+    // камера: в лесу следует вдоль тропы, на ярмарке — свободная
+    const free = this.world.freeCam
     if (this.mode === 'play') {
       const rot = (this.keys.has('KeyR') ? 1 : 0) - (this.keys.has('KeyQ') ? 1 : 0)
-      if (rot) {
-        this.camOff = clamp(this.camOff + rot * dt * 2, -1.6, 1.6)
-        this.camIdle = 0
-      }
+      if (rot) this.addCamOff(rot * dt * 2)
       // мышь без захвата: камера плавно поворачивается, когда курсор у краёв экрана
-      if (this.mouseN.active && !this.locked && !this.dialog && !this.finished) {
+      if (this.mouseN.active && !this.locked && !this.dialog) {
         const dz = 0.38
         const ax = Math.abs(this.mouseN.x)
         const ay = Math.abs(this.mouseN.y)
@@ -1176,16 +1359,10 @@ export class Game {
         if (ay > 0.55) this.rotateCamera(0, Math.sign(this.mouseN.y) * ((ay - 0.55) / 0.45) * 1.1 * dt)
       }
       this.camIdle += dt
-      if (this.camPointer === null && this.camIdle > (this.locked ? 2.6 : 1.2)) this.camOff *= Math.exp(-1.8 * dt)
-      const s = clamp(-this.pos.z, -8, 240)
-      let target = pathYaw(s + 4) + this.camOff
-      let rate = 7
-      if (this.finished) {
-        target = Math.PI + 0.55
-        rate = 2.4
-      }
-      this.camYaw = lerpAngle(this.camYaw, target, 1 - Math.exp(-rate * dt))
-      if (!this.finished) this.playTime += dt
+      if (!free && this.camPointer === null && this.camIdle > (this.locked ? 2.6 : 1.2)) this.camOff *= Math.exp(-1.8 * dt)
+      let target = this.camOff
+      if (!free) target += pathYaw(clamp(-this.pos.z, -8, 240) + 4)
+      this.camYaw = lerpAngle(this.camYaw, target, 1 - Math.exp(-7 * dt))
     }
 
     // физика (в 2 подшага при просадке FPS)
@@ -1193,46 +1370,67 @@ export class Game {
     for (let i = 0; i < steps; i++) this.stepPlayer(dt / steps)
 
     if (this.mode === 'play') {
-      // «биты»
+      // пакеты данных
       const got = this.world.collectBits(this.pos)
       if (got.length) {
         for (const b of got) {
-          this.bits++
           this.particles.burst(b.x, b.y, b.z, 9, 3, [0x59e0ff, 0x59ffb0, 0xffffff], 0.16, 0.6, 2.5, -4)
         }
+        this.levelBits += got.length
+        if (this.level === 'fair') {
+          this.save.packets += got.length
+          writeSave(this.save)
+        } else this.pending += got.length
         this.audio.bit()
         this.haptics.bit()
         this._bitsDirty = true
       }
-      // чекпоинты
-      const s = -this.pos.z
-      for (let i = this.checkpoint + 1; i < CHECKPOINTS.length; i++) {
-        if (this.grounded && s > CHECKPOINTS[i].s && this.pos.y < 3) {
-          this.checkpoint = i
-          this.cb.onToast(CHECKPOINTS[i].name, 1600)
-          this.audio.star()
-          this.haptics.checkpoint()
-          this.world.activateCheckpoint(i)
-          this.particles.burst(this.pos.x, this.pos.y + 1, this.pos.z, 20, 4, [0x59e0ff, 0x59ffb0], 0.2, 0.9, 4, -5)
+      // чекпоинты (только в лесу)
+      if (this.level === 'forest') {
+        const s = -this.pos.z
+        for (let i = this.checkpoint + 1; i < CHECKPOINTS.length; i++) {
+          if (this.grounded && s > CHECKPOINTS[i].s && this.pos.y < 3) {
+            this.checkpoint = i
+            this.cb.onToast(CHECKPOINTS[i].name, 1600)
+            this.audio.star()
+            this.haptics.checkpoint()
+            this.world.activateCheckpoint(i)
+            this.particles.burst(this.pos.x, this.pos.y + 1, this.pos.z, 20, 4, [0x59e0ff, 0x59ffb0], 0.2, 0.9, 4, -5)
+          }
         }
-      }
-      // финиш у флажка
-      if (!this.finished && this.grounded && this.pos.y > GOAL.top - 0.5) {
-        const fp = this.world.flagPos
-        if (Math.hypot(this.pos.x - fp.x, this.pos.z - fp.z) < 3.7) this.startFinish()
       }
       this.emitProgress()
     }
 
     const nearest = this.updateNpcs(dt)
 
+    // компьютер-телепорт на острове в конце леса
+    let useComputer = false
+    if (this.mode === 'play' && this.level === 'forest' && !this.teleporting && !this.dialog && this.grounded && this.pos.y > GOAL.top - 0.6) {
+      const cp = this.world.computerPos
+      useComputer = Math.hypot(this.pos.x - cp.x, this.pos.z - cp.z) < 3.6
+    }
+
+    // подсказка «нажми E»
+    let prompt: PromptState | null = null
+    if (this.mode === 'play' && !this.dialog && !this.teleporting) {
+      if (useComputer) prompt = { text: 'Включить компьютер', kind: 'use' }
+      else if (nearest) prompt = { text: `${nearest.def.species} ${nearest.def.name}`, kind: 'talk' }
+    }
+    const pkey = prompt ? `${prompt.kind}:${prompt.text}` : ''
+    if (pkey !== this.promptKey) {
+      this.promptKey = pkey
+      this.cb.onPrompt(prompt)
+    }
+
     // диалог / взаимодействие
     const spaceAdvance = !!this.dialog && this.jumpAt > this.time - 0.05
     if (this.interactQueued || spaceAdvance) {
-      if (this.mode === 'play') {
+      if (this.mode === 'play' && !this.teleporting) {
         if (this.dialog) this.advanceDialog()
-        else if (nearest && this.grounded && this.interactQueued) {
-          this.startDialog(nearest)
+        else if (this.interactQueued && this.grounded) {
+          if (useComputer) this.startTeleport()
+          else if (nearest) this.startDialog(nearest)
         }
       }
       if (spaceAdvance) this.jumpAt = -10
@@ -1240,7 +1438,7 @@ export class Game {
     this.interactQueued = false
     if (this.dialog) {
       const d = this.dialog
-      const line = d.npc.def.lines[d.idx]
+      const line = d.lines[d.idx]
       const text = this.fmt(line.t)
       if (d.chars < text.length) {
         d.acc += dt * 42
@@ -1250,14 +1448,46 @@ export class Game {
           d.chars++
           changed = true
           const ch = text[d.chars - 1]
-          if (ch !== ' ' && d.chars % 2 === 0) this.audio.blip(line.me ? 700 : d.npc.def.pitch)
+          if (ch !== ' ' && d.chars % 2 === 0) this.audio.blip(line.me || !d.npc ? 700 : d.npc.def.pitch)
         }
         if (changed) this.emitDialog()
       }
       // повернуться к собеседнику
-      const dx = d.npc.pos.x - this.pos.x
-      const dz = d.npc.pos.z - this.pos.z
-      this.facing = lerpAngle(this.facing, Math.atan2(dx, dz), 1 - Math.exp(-10 * dt))
+      if (d.npc) {
+        const dx = d.npc.pos.x - this.pos.x
+        const dz = d.npc.pos.z - this.pos.z
+        this.facing = lerpAngle(this.facing, Math.atan2(dx, dz), 1 - Math.exp(-10 * dt))
+      }
+    }
+
+    // «оцифровка» при телепорте и появление на новом месте
+    if (this.teleporting) {
+      this.digitize = clamp((this.time - this.teleporting.t0) / 1.3, 0, 1)
+    } else if (this.arriveAt >= 0) {
+      const u = (this.time - this.arriveAt) / 0.9
+      this.digitize = clamp(1 - u, 0, 1)
+      if (u >= 1) this.arriveAt = -1
+    } else this.digitize = 0
+    if (this.digitize > 0.02) {
+      this.tpT -= dt
+      if (this.tpT <= 0) {
+        this.tpT = 0.035
+        const a = this.time * 9 + Math.random() * 2
+        const r = 0.5 + Math.random() * 0.7
+        const cols = [0x59e0ff, 0xffffff, 0x9fffd8]
+        this.particles.emit(
+          this.pos.x + Math.cos(a) * r,
+          this.pos.y + 0.1 + this.digitize * 1.1 + Math.random() * 1.2,
+          this.pos.z + Math.sin(a) * r,
+          -Math.sin(a) * 2,
+          2 + Math.random() * 2.5,
+          Math.cos(a) * 2,
+          0.7,
+          0.14,
+          cols[Math.floor(Math.random() * cols.length)],
+          0,
+        )
+      }
     }
 
     // анимация енота
@@ -1267,11 +1497,12 @@ export class Game {
     if (hs < 0.3 && this.grounded) this.idleT += dt
     else this.idleT = 0
     const title = this.mode === 'title'
-    const waving = title || (this.idleT > 3 && this.idleT % 7 < 2.6 && !this.finished)
+    const waving = title || (this.idleT > 3 && this.idleT % 7 < 2.6)
     if (title) this.facing = lerpAngle(this.facing, this.camYaw + 0.28, 1 - Math.exp(-4 * dt))
-    this.rig.root.position.copy(this.pos)
+    const dig = this.digitize
+    this.rig.root.position.set(this.pos.x, this.pos.y + dig * 1.1, this.pos.z)
+    this.rig.root.scale.setScalar(0.85 * (1 - dig * 0.93))
     this.rig.root.rotation.y = this.facing
-    const cheering = this.finished && hs < 2
     animateRaccoon(this.rig, {
       dt,
       t: this.time,
@@ -1280,11 +1511,11 @@ export class Game {
       vy: this.vel.y,
       squash: this.squash,
       flip: this.flip,
-      spin: this.spin,
+      spin: this.spin + dig * 18,
       pounding: this.pounding,
       waving,
       talking: !!this.dialog,
-      cheering,
+      cheering: !!this.teleporting,
     })
 
     this.particles.update(dt)
@@ -1295,8 +1526,9 @@ export class Game {
   private updateCamera(dt: number) {
     const cam = this.camera
     const title = this.mode === 'title'
+    const free = this.world.freeCam
     if (title) {
-      this.camYaw = 1.0 + Math.sin(this.time * 0.35) * 0.25
+      this.camYaw = (free ? 0.45 : 1.0) + Math.sin(this.time * 0.35) * 0.25
       this.camPitch = 0.14
       this.camDistTarget = 5.2
     }
@@ -1307,37 +1539,53 @@ export class Game {
     }
     const target = new THREE.Vector3(this.pos.x, this.pos.y + 1.25, this.pos.z)
     let distT = this.camDistTarget
-    let pitchT = this.camPitch
-    if (this.dialog) {
+    const pitchT = this.camPitch
+    if (this.dialog?.npc) {
       const n = this.dialog.npc.pos
       target.x = (target.x + n.x) / 2
       target.z = (target.z + n.z) / 2
       target.y = (this.pos.y + n.y) / 2 + 0.2
       distT = Math.max(7.5, Math.hypot(n.x - this.pos.x, n.z - this.pos.z) * 1.3 + 5)
-    } else if (this.finished) {
-      // героический ракурс: герой и флажок в кадре
-      const fp = this.world.flagPos
-      target.x = (this.pos.x + fp.x) / 2
-      target.z = (this.pos.z + fp.z) / 2
-      target.y = this.pos.y + 2.2
-      distT = 9.5
-      pitchT = 0.2
-    } else if (!title) {
+    } else if (!title && !free) {
       // смотрим чуть вперёд по тропе
-      const s = clamp(-this.pos.z, -8, 240)
-      target.x += -pathYaw(s) * 0 + Math.sin(this.camYaw + Math.PI) * 1.4
+      target.x += Math.sin(this.camYaw + Math.PI) * 1.4
       target.z += Math.cos(this.camYaw + Math.PI) * 1.4
     }
-    this.camFocus.lerp(target, 1 - Math.exp(-(title ? 20 : 9) * dt))
-    this.camDist = lerp(this.camDist, distT, 1 - Math.exp(-3 * dt))
-    const pitch = this.finished ? lerp(this.camPitch, pitchT, 0.05) : pitchT
-    if (this.finished) this.camPitch = pitch
+    this.camFocus.lerp(target, this.snapCam ? 1 : 1 - Math.exp(-(title ? 20 : 9) * dt))
+    this.camDist = lerp(this.camDist, distT, this.snapCam ? 1 : 1 - Math.exp(-3 * dt))
+    const pitch = pitchT
     const cp = Math.cos(pitch)
     const dir = new THREE.Vector3(Math.sin(this.camYaw) * cp, Math.sin(pitch), Math.cos(this.camYaw) * cp)
     const want = this.camFocus.clone().addScaledVector(dir, this.camDist)
-    const floor = Math.max(terrainHeight(want.x, want.z), WATER_Y + 0.4) + 0.8
+    // камера не уезжает внутрь зданий
+    const bl = this.world.camBlockers
+    if (bl.length) {
+      const N = 16
+      for (let i = 1; i <= N; i++) {
+        const u = i / N
+        const x = this.camFocus.x + (want.x - this.camFocus.x) * u
+        const y = this.camFocus.y + (want.y - this.camFocus.y) * u
+        const z = this.camFocus.z + (want.z - this.camFocus.z) * u
+        let hit = false
+        for (const b of bl) {
+          if (y < b.top && Math.hypot(x - b.x, z - b.z) < b.r) {
+            hit = true
+            break
+          }
+        }
+        if (hit) {
+          const uu = Math.max(0.3, (i - 1.5) / N)
+          want.copy(this.camFocus).lerp(want, uu)
+          break
+        }
+      }
+    }
+    const floor = Math.max(this.world.terrain(want.x, want.z), this.world.waterY + 0.4) + 0.8
     if (want.y < floor) want.y = floor
-    cam.position.lerp(want, title ? 1 : 1 - Math.exp(-14 * dt))
+    if (this.snapCam) {
+      cam.position.copy(want)
+      this.snapCam = false
+    } else cam.position.lerp(want, title ? 1 : 1 - Math.exp(-14 * dt))
     if (this.shake > 0) {
       this.shake = Math.max(0, this.shake - dt * 2.5)
       cam.position.x += (Math.random() - 0.5) * this.shake * 0.6
@@ -1353,5 +1601,3 @@ export class Game {
     this.sun.target.updateMatrixWorld()
   }
 }
-
-export { SPAWN_S }
