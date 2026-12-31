@@ -8,6 +8,9 @@ export class GameAudio {
   private el: HTMLAudioElement | null = null
   private blobUrl: string | null = null
   private musicVol = 0.55
+  /** пользовательская громкость (настройки) */
+  private sfxVol = 1
+  private musicScale = 1
 
   init() {
     if (this.ctx) {
@@ -18,7 +21,7 @@ export class GameAudio {
     if (!AC) return
     this.ctx = new AC()
     this.master = this.ctx.createGain()
-    this.master.gain.value = this.muted ? 0 : 0.8
+    this.master.gain.value = this.muted ? 0 : 0.8 * this.sfxVol
     this.master.connect(this.ctx.destination)
     this.startMusic()
     // игру могли запустить кнопкой геймпада — звук разрешится по первому жесту
@@ -36,8 +39,20 @@ export class GameAudio {
 
   setMuted(m: boolean) {
     this.muted = m
-    if (this.master) this.master.gain.value = m ? 0 : 0.8
+    if (this.master) this.master.gain.value = m ? 0 : 0.8 * this.sfxVol
     if (this.el) this.el.muted = m
+  }
+
+  /** громкость эффектов, 0..1 */
+  setSfxVolume(v: number) {
+    this.sfxVol = v
+    if (this.master && !this.muted) this.master.gain.value = 0.8 * v
+  }
+
+  /** громкость музыки, 0..1 */
+  setMusicVolume(v: number) {
+    this.musicScale = v
+    if (this.el) this.el.volume = this.musicVol * v
   }
 
   private tone(freq: number, dur: number, type: OscillatorType, vol: number, slideTo?: number, dest?: AudioNode, delay = 0) {
@@ -92,6 +107,21 @@ export class GameAudio {
     this.tone(620, 0.1, 'square', 0.07, 180)
     this.tone(300, 0.14, 'triangle', 0.1, 90, undefined, 0.04)
   }
+  /** скрип открывающейся двери */
+  door() {
+    this.tone(150, 0.55, 'sawtooth', 0.035, 240)
+    this.tone(310, 0.5, 'triangle', 0.03, 190, undefined, 0.08)
+    this.tone(95, 0.18, 'sine', 0.12, 60, undefined, 0.5)
+  }
+  /** «ой!» — удивление */
+  gasp() {
+    this.tone(420, 0.16, 'triangle', 0.1, 760)
+    this.tone(640, 0.12, 'triangle', 0.08, 980, undefined, 0.1)
+  }
+  /** шаги */
+  step() {
+    this.tone(95 + Math.random() * 25, 0.07, 'sine', 0.09, 55)
+  }
   teleport() {
     this.tone(260, 1.2, 'sawtooth', 0.06, 2600)
     this.tone(420, 1.2, 'triangle', 0.09, 3400)
@@ -113,7 +143,7 @@ export class GameAudio {
       const tick = () => {
         if (this.el !== el) return
         const k = Math.min(1, (performance.now() - t0) / 2500)
-        el.volume = this.musicVol * k
+        el.volume = this.musicVol * this.musicScale * k
         if (k < 1) requestAnimationFrame(tick)
       }
       tick()
@@ -134,7 +164,7 @@ export class GameAudio {
   /** приглушить / вернуть музыку (диалоги, финал) */
   setMusicLevel(v: number) {
     this.musicVol = v
-    if (this.el) this.el.volume = v
+    if (this.el) this.el.volume = v * this.musicScale
   }
 
   dispose() {

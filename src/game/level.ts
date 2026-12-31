@@ -149,6 +149,8 @@ export interface World {
   smashCrates: (p: THREE.Vector3, hit: Collider | null) => CrateHit[]
   /** вызывается при каждом входе в уровень: пакеты и ящики снова на местах */
   onEnter: () => void
+  /** открыть / закрыть дверь домика (0..1) — для вступительной катсцены */
+  setDoorOpen?: (v: number) => void
 }
 
 // ---------------------------------------------------------------- текстуры
@@ -336,9 +338,32 @@ function buildHouse(): THREE.Group {
   box(1.1, 0.2, 1.1, 0x6f6c88, 2.3, 6.75, -1.6, g)
   // дверь
   box(1.7, 2.6, 0.2, 0x5b3520, 0, 1.8, 3.14, g)
-  box(1.3, 2.35, 0.2, 0x9a5c32, 0, 1.75, 3.2, g)
-  box(1.3, 0.12, 0.22, 0x7a4a2c, 0, 2.0, 3.22, g)
-  box(0.14, 0.14, 0.14, 0xffd84a, 0.45, 1.7, 3.35, g, { emissive: 0xffc400, ei: 0.4 })
+  // тёмная прихожая за дверью — видна, только когда дверь открыта
+  const hall = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.3, 2.35),
+    new THREE.MeshBasicMaterial({
+      map: canvasTexture(64, 128, (c) => {
+        const gr = c.createLinearGradient(0, 0, 0, 128)
+        gr.addColorStop(0, '#1d0f08')
+        gr.addColorStop(0.55, '#3a2013')
+        gr.addColorStop(1, '#a8672f')
+        c.fillStyle = gr
+        c.fillRect(0, 0, 64, 128)
+        c.fillStyle = 'rgba(255,214,140,0.22)'
+        c.fillRect(8, 20, 48, 100)
+      }),
+    }),
+  )
+  hall.position.set(0, 1.75, 3.246)
+  g.add(hall)
+  // дверное полотно на петле (левый край): поворачивается наружу
+  const door = new THREE.Group()
+  door.position.set(-0.65, 0, 3.2)
+  g.add(door)
+  box(1.3, 2.35, 0.2, 0x9a5c32, 0.65, 1.75, 0, door)
+  box(1.3, 0.12, 0.22, 0x7a4a2c, 0.65, 2.0, 0.02, door)
+  box(0.14, 0.14, 0.14, 0xffd84a, 1.1, 1.7, 0.15, door, { emissive: 0xffc400, ei: 0.4 })
+  g.userData.door = door
   box(2.2, 0.15, 1.2, 0xb8bdd6, 0, 0.55, 3.9, g)
   box(1.3, 0.04, 0.8, 0xe05a8a, 0, 0.65, 4.0, g) // коврик
   // окна
@@ -659,6 +684,7 @@ export function buildWorld(): World {
   const houseW = toWorld(HOUSE.s, HOUSE.lat)
   const doorDir = new THREE.Vector3(Math.sin(HOUSE.rot), 0, Math.cos(HOUSE.rot))
   const doorW = { x: houseW.x + doorDir.x * 6.5, z: houseW.z + doorDir.z * 6.5 }
+  let houseDoor: THREE.Group | null = null
 
   // ---------------- рельеф ----------------
   group.add(buildTerrain([{ x: doorW.x, z: doorW.z, r: 3.2 }]))
@@ -911,6 +937,7 @@ export function buildWorld(): World {
   // ---------------- домик «ЛУГАКОМ» ----------------
   {
     const house = buildHouse()
+    houseDoor = house.userData.door as THREE.Group
     house.position.set(houseW.x, terrainHeight(houseW.x, houseW.z), houseW.z)
     house.rotation.y = HOUSE.rot
     group.add(house)
@@ -1305,7 +1332,19 @@ export function buildWorld(): World {
     resetCheckpoints: () => routers.forEach((r) => r.setActive(false, nowT)),
     smashCrates: () => [],
     onEnter: () => {},
+    setDoorOpen: (v) => {
+      if (houseDoor) houseDoor.rotation.y = -v * 1.8
+    },
   }
 }
+
+/** Крыльцо домика: где стоит Лугаком на пороге и куда выходит (для катсцены) */
+export const HOUSE_DOOR = (() => {
+  const h = toWorld(HOUSE.s, HOUSE.lat)
+  const dx = Math.sin(HOUSE.rot)
+  const dz = Math.cos(HOUSE.rot)
+  const at = (d: number, side = 0) => ({ x: h.x + dx * d + dz * side, z: h.z + dz * d - dx * side })
+  return { dirX: dx, dirZ: dz, yaw: HOUSE.rot, at, center: h }
+})()
 
 export { clamp }

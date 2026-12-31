@@ -187,7 +187,7 @@ function buildKiosk(k: KioskDef): THREE.Group {
   const sg = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 0.5), signMat)
   sg.position.set(0, 3.78, -0.89)
   g.add(sg)
-  // та же надпись с обратной стороны — киоски стоят лицом наружу, а вокруг ходят и изнутри кольца
+  // та же надпись с обратной стороны — киоски стоят лицом к центру, а с внешней стороны кольца тоже ходят
   const sgBack = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 0.5), signMat)
   sgBack.position.set(0, 3.78, -1.01)
   sgBack.rotation.y = Math.PI
@@ -545,7 +545,7 @@ export function buildFair(): World {
     addCyl(p.x, p.z, 0.25)
     lampTops.push(new THREE.Vector3(p.x, 7.9, p.z))
     // гирлянда от столба к киоску
-    const kp = polar(ang, KIOSK_R + 0.2)
+    const kp = polar(ang, KIOSK_R + 0.8) // к лицевой стороне вывески (она сзади, у внешнего края киоска)
     bunting(poleTop.clone(), new THREE.Vector3(kp.x, 3.9, kp.z), 0.9)
   }
   for (let k = 0; k < 8; k++) bunting(lampTops[k], lampTops[(k + 1) % 8], 1.3)

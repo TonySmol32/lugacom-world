@@ -85,7 +85,7 @@ export interface KioskDef {
 const mkKiosk = (id: string, k: number, sign: string, c1: number, c2: number, goods: number[]): KioskDef => {
   const ang = 22.5 + k * 45
   const c = polar(ang, KIOSK_R)
-  const rot = Math.PI - rad(ang) // лицом наружу
+  const rot = -rad(ang) // лицом внутрь — к центру площади (как и магазины); продавец стоит спиной к краю
   return { id, ang, sign, c1, c2, goods, x: c.x, z: c.z, rot, vendor: localToWorld(c.x, c.z, rot, 0, -0.25) }
 }
 

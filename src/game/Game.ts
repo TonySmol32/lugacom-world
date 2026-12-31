@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { createRaccoon, animateRaccoon, type RaccoonRig } from './raccoon'
 import { createAnimal, type AnimalRig } from './animals'
-import { CHECKPOINTS, FINISH_S, GOAL, buildWorld, pathYaw, toWorld, type Collider, type CrateHit, type LevelId, type World } from './level'
+import { CHECKPOINTS, FINISH_S, GOAL, HOUSE_DOOR, buildWorld, pathYaw, toWorld, type Collider, type CrateHit, type LevelId, type World } from './level'
 import { buildFair } from './fair'
 import { COMPUTER_TOAST, INTRO_LINES, NPCS, type Line, type NpcDef } from './dialogs'
 import { Particles } from './particles'
@@ -9,6 +9,7 @@ import { GameAudio } from './audio'
 import { clamp, lerp, lerpAngle, makeTextSprite } from './materials'
 import { Haptics, PadInput, type InputMode, type PadStyle } from './input'
 import { loadSave, resetSave, writeSave, type SaveData } from './save'
+import { defaultSettings, loadSettings, type Settings } from './settings'
 
 export interface DialogState {
   name: string
@@ -53,8 +54,47 @@ export interface GameCallbacks {
   onExit?: () => void
   /** изменился способ управления (клавиатура / геймпад / касания) */
   onInputMode?: (mode: InputMode, style: PadStyle) => void
-  /** игрок нажал A / Start на геймпаде в главном меню */
-  onPlayRequest?: () => void
+  /** геймпад в главном меню: навигация и подтверждение */
+  onMenuNav?: (nav: 'up' | 'down' | 'left' | 'right' | 'confirm' | 'back') => void
+  /** началась / закончилась катсцена (HUD прячется, появляются чёрные полосы) */
+  onCutscene?: (active: boolean) => void
+  /** чёрный занавес поверх экрана: 0 — прозрачный, 1 — полностью чёрный */
+  onCurtain?: (alpha: number, ms: number) => void
+}
+
+/** Состояние вступительной катсцены */
+interface Cutscene {
+  t: number
+  /** номер текущей реплики (-1 — ещё молчит) */
+  line: number
+  lineT: number
+  skipping: boolean
+  doorSnd: boolean
+  talkStarted: boolean
+  /** расстояние от двери (вдоль фасада) до Лугакома */
+  dist: number
+  /** высота пола в доме */
+  floorY: number
+  /** прыжок «ой!»: время с начала, -1 — нет */
+  hopT: number
+  alarmT: number
+  snap: boolean
+  /** камера в режиме «облёта» вокруг Лугакома: азимут, радиус, высота над ним */
+  orbit: { az: number; r: number; h: number } | null
+  /** куда смотрит Лугаком в конце (на пакеты) */
+  faceYaw: number
+}
+
+// тайминги катсцены, секунды
+const CUT = {
+  door: 1.3, // дверь начинает открываться
+  walk0: 1.95, // Лугаком выходит
+  walk1: 3.55,
+  look0: 3.85, // осматривается
+  look1: 6.0,
+  talk: 6.3, // первая реплика
+  startDist: 2.9, // внутри дома
+  endDist: 7.2, // где остановился
 }
 
 interface NpcRuntime {
@@ -148,7 +188,19 @@ export class Game {
   /** пакеты, собранные в обучении: попадают в общий счётчик, когда уровень пройден */
   private pending = 0
   private levelBits = 0
-  private introPending: boolean
+  /** идёт забег по лесу после новой игры (не завершён) — «Продолжить» вернёт игрока на то же место */
+  private session = false
+  private cut: Cutscene | null = null
+  private cutAnim = { speed: 0, look: 0, lookUp: 0, alarmed: false, cheering: false, grounded: true, vy: 0 }
+  private alarm: THREE.Sprite | null = null
+  private doorOpenV = 0
+  /** плавный возврат камеры после катсцены, секунды */
+  private camEase = 0
+  private settings: Settings = defaultSettings()
+  private menuShift = 0
+  private menuShiftTarget = 0
+  private menuShiftY = 0
+  private menuShiftYTarget = 0
   private checkpoint = 0
   private lastPct = -1
   private teleporting: { t0: number } | null = null
@@ -203,7 +255,6 @@ export class Game {
     this.container = container
     this.cb = cb
     this.save = loadSave()
-    this.introPending = !this.save.tutorialDone
     this.level = this.save.tutorialDone ? 'fair' : 'forest'
 
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
@@ -267,6 +318,7 @@ export class Game {
     this.onResize()
 
     this.haptics.mode = this.inputMode
+    this.applySettings(loadSettings())
     this.cb.onInputMode?.(this.inputMode, this.pad.style)
     if (location.search.includes('debug')) (window as unknown as { __game: Game }).__game = this
     this.raf = requestAnimationFrame(this.loop)
@@ -328,47 +380,85 @@ export class Game {
   get hasSave() {
     return this.save.tutorialDone
   }
+  /** можно ли нажать «Продолжить»: есть сохранение или идёт забег по лесу */
+  get canContinue() {
+    return this.save.tutorialDone || this.session
+  }
   get packetsTotal() {
     return this.save.packets + this.pending
   }
   get levelId(): LevelId {
     return this.level
   }
+  get levelName() {
+    return this.world.name
+  }
+  get inCutscene() {
+    return !!this.cut
+  }
 
-  start() {
-    if (this.mode === 'play') return
+  /** общая часть запуска из меню */
+  private beginPlay(lock: boolean) {
     this.mode = 'play'
     this.audio.init()
-    this.requestLock()
+    this.keys.clear()
+    this.stick.x = 0
+    this.stick.y = 0
+    this.interactQueued = false
+    this.poundQueued = false
+    this.jumpAt = -10
+    this.jumpHeld = false
+    if (lock) this.requestLock()
     const free = this.world.freeCam
     this.camDistTarget = free ? 9.4 : 8.8
-    this.introTurn = 1.1
     this.camPitch = free ? 0.4 : 0.36
     this.camOff = 0
+    this.introTurn = 0
+  }
+
+  /** «Продолжить»: ярмарка из сохранения или забег по лесу с того места, где вышли в меню */
+  continueGame() {
+    if (this.mode === 'play' || !this.canContinue) return
+    const sp = this.world.spawnPoint(this.checkpoint)
+    this.beginPlay(true)
+    // у точки появления поворачиваем енота лицом вперёд, посреди уровня — не трогаем
+    this.introTurn = Math.hypot(this.pos.x - sp.x, this.pos.z - sp.z) < 2 ? 1.1 : 0
     if (this.level === 'fair') {
       this.cb.onLevelTitle(this.world.name, 'Площадь праздника')
       this.cb.onToast('Собирай пакеты данных и разбивай ящики. Лавки пока закрыты — ярмарка ещё не началась!', 5200)
-    } else if (this.introPending) {
-      this.introPending = false
-      this.startMonologue()
     } else {
       this.cb.onToast(`Беги вперёд по лесу к компьютеру! ${this.jumpHint()}`, 4200)
     }
   }
 
-  /** новая игра: сброс сохранения, обучающий уровень */
-  newGame() {
-    if (this.mode === 'play') return
+  /** полный сброс: сохранение стирается, обучающий уровень начинается заново */
+  private resetEverything() {
+    this.abortCutscene()
     this.save = resetSave()
     this.pending = 0
-    this.introPending = true
+    this.session = false
     this.teleporting = null
     this.arriveAt = -1
     this.digitize = 0
     this.cb.onFade(0, 0)
     if (this.level !== 'forest') this.switchLevel('forest')
-    else this.resetForest()
-    this.start()
+    // лес мог остаться «собранным» после прошлого прохождения — возвращаем пакеты, чекпоинты и дверь на места
+    this.resetForest()
+  }
+
+  /** новая игра: сброс сохранения → катсцена → обучающий уровень */
+  newGame() {
+    if (this.mode === 'play') return
+    this.resetEverything()
+    this.beginPlay(false)
+    this.startIntro()
+  }
+
+  /** стереть прогресс (из настроек), остаёмся в меню */
+  wipeProgress() {
+    if (this.mode === 'play') return
+    this.resetEverything()
+    this.emitProgress(true)
   }
 
   /** перезапуск учебного уровня (пакеты, не засчитанные в общий счёт, пропадают) */
@@ -376,8 +466,11 @@ export class Game {
     this.world.resetCheckpoints()
     this.world.setComputerOn(false)
     this.world.resetBits()
+    this.world.setDoorOpen?.(0)
+    this.doorOpenV = 0
     this.levelBits = 0
     this.pending = 0
+    this.session = false
     this.checkpoint = 0
     this.scheduled = []
     this.teleporting = null
@@ -388,13 +481,14 @@ export class Game {
     this.cb.onFade(0, 0)
     for (const n of this.npcs) n.talked = false
     this.placeAtSpawn(0)
+    this.rig.root.visible = true
     this.resetCamera()
     this.introTurn = 0.6
     this.audio.setMusicLevel(0.55)
     this.emitProgress(true)
   }
 
-  /** выйти в главное меню: учебный уровень сбрасывается, на ярмарке всё остаётся как есть */
+  /** выйти в главное меню. Забег по лесу замирает (его можно продолжить), на ярмарке всё остаётся как есть */
   exitToMenu() {
     if (this.mode !== 'play') return
     this.mode = 'title'
@@ -414,12 +508,341 @@ export class Game {
     }
     this.dialog = null
     this.cb.onDialog(null)
-    if (this.level === 'forest') this.resetForest()
+    if (this.cut) {
+      // не досмотрели катсцену — начинаем с чистого листа
+      this.abortCutscene()
+      this.resetForest()
+    } else if (this.level === 'forest' && !this.session) this.resetForest()
     this.introTurn = 0
     this.promptKey = ''
     this.cb.onPrompt(null)
     this.cb.onExit?.()
   }
+
+  /** настройки: громкость, вибрация, чувствительность камеры */
+  applySettings(s: Settings) {
+    const wasVib = this.settings.vibration
+    this.settings = { ...s }
+    this.audio.setMusicVolume(s.music)
+    this.audio.setSfxVolume(s.sfx)
+    this.haptics.enabled = s.vibration
+    if (!s.vibration) this.haptics.stop()
+    else if (!wasVib) this.haptics.talk()
+  }
+
+  /** на сколько (долей ширины экрана) сдвинуть сцену вправо, пока открыто меню — чтобы персонаж не прятался за кнопками */
+  setMenuLayout(shiftX: number, shiftY = 0) {
+    this.menuShiftTarget = shiftX
+    this.menuShiftYTarget = shiftY
+  }
+
+  // ---------------------------------------------------------------- катсцена
+  private ensureAlarm() {
+    if (!this.alarm) {
+      const sp = makeTextSprite('!', { color: '#ffffff', bg: '#e0453a', border: '#ffffff', size: 84 })
+      sp.scale.multiplyScalar(0.75)
+      sp.userData.bx = sp.scale.x
+      sp.userData.by = sp.scale.y
+      sp.visible = false
+      this.scene.add(sp)
+      this.alarm = sp
+    }
+    return this.alarm
+  }
+
+  /** вступление: Лугаком выходит из домика, осматривается и говорит */
+  private startIntro() {
+    const H = HOUSE_DOOR
+    const floorY = this.world.terrain(H.center.x, H.center.z) + 0.64
+    // куда он в итоге смотрит: на первые пакеты на тропе
+    const target = toWorld(19, 3.5)
+    const e = H.at(CUT.endDist, 0)
+    this.cut = {
+      t: 0,
+      line: -1,
+      lineT: 0,
+      skipping: false,
+      doorSnd: false,
+      talkStarted: false,
+      dist: CUT.startDist,
+      floorY,
+      hopT: -1,
+      alarmT: 0,
+      snap: true,
+      orbit: null,
+      faceYaw: Math.atan2(target.x - e.x, target.z - e.z),
+    }
+    this.scheduled = []
+    this.dialog = null
+    this.cb.onDialog(null)
+    this.world.setDoorOpen?.(0)
+    this.doorOpenV = 0
+    this.rig.root.visible = false
+    const w = H.at(CUT.startDist, 0)
+    this.pos.set(w.x, floorY, w.z)
+    this.vel.set(0, 0, 0)
+    this.facing = H.yaw
+    this.cb.onCutscene?.(true)
+    this.cb.onCurtain?.(1, 0)
+    this.scheduled.push({ t: this.time + 0.35, fn: () => this.cb.onCurtain?.(0, 1500) })
+    this.scheduled.push({ t: this.time + 1.2, fn: () => this.cb.onLevelTitle(this.world.name, 'Утро у домика Лугакома') })
+  }
+
+  /** пропустить катсцену: короткое затемнение и сразу в игру */
+  skipCutscene() {
+    const c = this.cut
+    if (!c || c.skipping) return
+    c.skipping = true
+    this.cb.onCurtain?.(1, 260)
+    this.scheduled.push({
+      t: this.time + 0.3,
+      fn: () => {
+        if (!this.cut) return
+        this.dialog = null
+        this.cb.onDialog(null)
+        this.finishIntro(true)
+        this.cb.onCurtain?.(0, 500)
+      },
+    })
+  }
+
+  /** катсцена прервана (выход в меню / сброс) — ничего не оставляем */
+  private abortCutscene() {
+    if (!this.cut) return
+    this.cut = null
+    this.cutAnim = { speed: 0, look: 0, lookUp: 0, alarmed: false, cheering: false, grounded: true, vy: 0 }
+    if (this.alarm) this.alarm.visible = false
+    this.rig.root.visible = true
+    this.cb.onCutscene?.(false)
+    this.cb.onCurtain?.(0, 0)
+  }
+
+  private finishIntro(skipped: boolean) {
+    const c = this.cut
+    if (!c) return
+    const e = HOUSE_DOOR.at(CUT.endDist, 0)
+    this.pos.set(e.x, this.world.terrain(e.x, e.z), e.z)
+    this.vel.set(0, 0, 0)
+    this.grounded = true
+    this.facing = c.faceYaw
+    this.cut = null
+    this.cutAnim = { speed: 0, look: 0, lookUp: 0, alarmed: false, cheering: false, grounded: true, vy: 0 }
+    if (this.alarm) this.alarm.visible = false
+    this.rig.root.visible = true
+    this.session = true
+    this.camEase = 1.6
+    this.camOff = 0
+    this.camPitch = 0.36
+    this.camDistTarget = 8.8
+    if (skipped) {
+      this.doorOpenV = 1
+      this.world.setDoorOpen?.(1)
+    }
+    // дверь закрывается за спиной
+    this.scheduled.push({ t: this.time + 2.2, fn: () => (this.doorClosing = true) })
+    this.cb.onCutscene?.(false)
+    this.requestLock()
+    this.cb.onToast(`Беги по тропе, собирай пакеты ◆ и добирайся до компьютера! ${this.jumpHint()}`, 5200)
+  }
+  private doorClosing = false
+
+  private startCutDialog() {
+    this.dialog = { npc: null, lines: INTRO_LINES, idx: 0, chars: 0, acc: 0 }
+    this.audio.talkStart()
+    this.haptics.talk()
+    this.cutLineStart(0)
+    this.emitDialog()
+  }
+
+  private cutLineStart(i: number) {
+    const c = this.cut
+    if (!c) return
+    c.line = i
+    c.lineT = 0
+    if (i === 1) {
+      c.hopT = 0
+      c.alarmT = 0
+      this.audio.gasp()
+      this.haptics.bounce()
+    }
+  }
+
+  private updateCutscene(dt: number) {
+    const c = this.cut!
+    c.t += dt
+    c.lineT += dt
+    const t = c.t
+    const A = this.cutAnim
+    const H = HOUSE_DOOR
+    const sm = (x: number) => {
+      const u = clamp(x, 0, 1)
+      return u * u * (3 - 2 * u)
+    }
+
+    // ---- дверь
+    if (t >= CUT.door && !c.doorSnd) {
+      c.doorSnd = true
+      this.audio.door()
+    }
+    const dv = clamp((t - CUT.door) / 1.15, 0, 1)
+    this.doorOpenV = dv * dv * (3 - 2 * dv)
+    this.world.setDoorOpen?.(this.doorOpenV)
+
+    // ---- выходит из дома
+    let rate = 0
+    if (t < CUT.walk0) c.dist = CUT.startDist
+    else {
+      const u = clamp((t - CUT.walk0) / (CUT.walk1 - CUT.walk0), 0, 1)
+      c.dist = lerp(CUT.startDist, CUT.endDist, u * (2 - u))
+      rate = ((CUT.endDist - CUT.startDist) * 2 * (1 - u)) / (CUT.walk1 - CUT.walk0)
+    }
+    this.rig.root.visible = t >= CUT.walk0 - 0.1
+    const w = H.at(c.dist, 0)
+    const ground = this.world.terrain(w.x, w.z)
+    const kk = clamp((4.9 - c.dist) / 0.7, 0, 1)
+    let y = ground + (Math.max(ground, c.floorY) - ground) * (kk * kk * (3 - 2 * kk))
+
+    // ---- прыжок «ой!»
+    let hop = 0
+    if (c.hopT >= 0) {
+      c.hopT += dt
+      const u = c.hopT / 0.5
+      if (u < 1) hop = Math.sin(u * Math.PI) * 0.55
+      else c.hopT = -1
+    }
+    this.pos.set(w.x, y + hop, w.z)
+    this.vel.set(0, 0, 0)
+    this.grounded = hop <= 0.001
+    A.grounded = this.grounded
+    A.vy = c.hopT >= 0 ? Math.cos((c.hopT / 0.5) * Math.PI) * 6 : 0
+    y = this.pos.y
+
+    // ---- взгляд и поворот
+    let want = H.yaw
+    let look = 0
+    let k = 9
+    if (c.line < 0 && t >= CUT.look0 && t < CUT.look1) {
+      const u = (t - CUT.look0) / (CUT.look1 - CUT.look0)
+      const v = u < 0.25 ? sm(u / 0.25) : u < 0.65 ? lerp(1, -1, sm((u - 0.25) / 0.4)) : lerp(-1, 0, sm((u - 0.65) / 0.35))
+      want = H.yaw + v * 0.9
+      look = v * 0.55
+    } else if (c.line < 0 && t >= CUT.look1) {
+      want = Math.atan2(this.camera.position.x - w.x, this.camera.position.z - w.z)
+      k = 5
+    } else if (c.line === 0) {
+      want = Math.atan2(this.camera.position.x - w.x, this.camera.position.z - w.z)
+      k = 5
+    } else if (c.line >= 1) {
+      want = c.faceYaw
+      k = c.line === 1 ? 7 : 4
+    }
+    this.facing = lerpAngle(this.facing, want, 1 - Math.exp(-k * dt))
+
+    A.speed = clamp(rate / 8.4, 0, 1)
+    A.look = lerp(A.look, look, 1 - Math.exp(-10 * dt))
+    A.lookUp = c.line === 0 ? -0.12 : 0
+    A.cheering = c.line === 0 && c.lineT < 2.6
+    A.alarmed = c.line === 1 && c.lineT < 1.7
+
+    // ---- пыль из-под лап
+    if (rate > 1) {
+      this.dustT -= dt
+      if (this.dustT <= 0) {
+        this.dustT = 0.15
+        this.particles.emit(w.x, y + 0.1, w.z, (Math.random() - 0.5) * 0.8, 0.8, (Math.random() - 0.5) * 0.8, 0.4, 0.2, 0xf3ecd2, -1)
+      }
+    }
+
+    // ---- знак «!» над головой
+    const al = this.ensureAlarm()
+    if (c.line === 1 && c.lineT < 1.7) {
+      c.alarmT += dt
+      const pop = clamp(c.alarmT / 0.18, 0, 1)
+      al.visible = true
+      al.position.set(this.pos.x, y + 2.35 + Math.sin(c.alarmT * 12) * 0.05, this.pos.z)
+      const sc = 0.4 + 0.6 * pop + Math.sin(pop * Math.PI) * 0.35
+      al.scale.set(al.userData.bx * sc, al.userData.by * sc, 1)
+    } else al.visible = false
+
+    // ---- первая реплика
+    if (!c.talkStarted && t >= CUT.talk && !c.skipping) {
+      c.talkStarted = true
+      this.startCutDialog()
+    }
+  }
+
+  /** режиссёрская камера катсцены */
+  private updateCutCamera(dt: number) {
+    const c = this.cut!
+    const cam = this.camera
+    const H = HOUSE_DOOR
+    const P = this.pos
+    const t = c.t
+    const want = new THREE.Vector3()
+    const foc = new THREE.Vector3()
+    let kp = 2.6
+    const kf = 3.4
+    let orbit = true
+    if (c.line < 0 && t < CUT.walk0 + 0.9) {
+      // кадр 1: общий план домика с медленным наездом
+      orbit = false
+      const u = clamp(t / 3.6, 0, 1)
+      const p = H.at(lerp(16.5, 13.2, u), lerp(6.4, 4.4, u))
+      want.set(p.x, c.floorY + lerp(2.8, 2.3, u), p.z)
+      const f = H.at(3.3, 0)
+      foc.set(f.x, c.floorY + 1.4, f.z)
+    } else if (c.line < 0) {
+      // кадр 2: вышел и осматривается
+      const p = H.at(12.6, 3.6)
+      want.set(p.x, P.y + 2.1, p.z)
+      foc.set(P.x, P.y + 1.15, P.z)
+    } else if (c.line === 0) {
+      // кадр 3: средний план — говорит (взгляд ниже головы, чтобы окно диалога не закрывало героя)
+      const p = H.at(c.dist + 4.6, 1.4)
+      want.set(p.x, P.y + 1.6, p.z)
+      foc.set(P.x, P.y + 0.4, P.z)
+    } else {
+      // кадр 4: из-за плеча — смотрит вдоль тропы, где лежат пакеты
+      const dx = Math.sin(c.faceYaw)
+      const dz = Math.cos(c.faceYaw)
+      const back = 5.2 - Math.min(c.lineT, 4) * 0.2
+      want.set(P.x - dx * back - dz * 1.6, P.y + 2.2, P.z - dz * back + dx * 1.6)
+      foc.set(P.x + dx * 4.5, P.y + 0.5, P.z + dz * 4.5)
+      kp = 1.9
+    }
+    const floor = Math.max(this.world.terrain(want.x, want.z), this.world.waterY + 0.4) + 0.8
+    if (want.y < floor) want.y = floor
+    if (c.snap) {
+      c.snap = false
+      c.orbit = null
+      cam.position.copy(want)
+      this.camFocus.copy(foc)
+    } else if (!orbit) {
+      c.orbit = null
+      cam.position.lerp(want, 1 - Math.exp(-kp * dt))
+      this.camFocus.lerp(foc, 1 - Math.exp(-kf * dt))
+    } else {
+      // камера облетает Лугакома по дуге, а не летит по прямой (иначе проходила бы сквозь него)
+      if (!c.orbit) {
+        const cx = cam.position.x - P.x
+        const cz = cam.position.z - P.z
+        c.orbit = { az: Math.atan2(cx, cz), r: Math.hypot(cx, cz), h: cam.position.y - P.y }
+      }
+      const o = c.orbit
+      const k = 1 - Math.exp(-kp * dt)
+      const wx = want.x - P.x
+      const wz = want.z - P.z
+      o.az = lerpAngle(o.az, Math.atan2(wx, wz), k)
+      o.r = lerp(o.r, Math.hypot(wx, wz), k)
+      o.h = lerp(o.h, want.y - P.y, k)
+      cam.position.set(P.x + Math.sin(o.az) * o.r, P.y + o.h, P.z + Math.cos(o.az) * o.r)
+      if (cam.position.y < floor) cam.position.y = floor
+      this.camFocus.lerp(foc, 1 - Math.exp(-kf * dt))
+    }
+    cam.lookAt(this.camFocus)
+    this.camDist = cam.position.distanceTo(this.camFocus)
+  }
+
   setVibration(on: boolean) {
     this.haptics.enabled = on
     if (!on) this.haptics.stop()
@@ -477,11 +900,26 @@ export class Game {
     else if (this.padStyleSent !== this.pad.style && this.inputMode === 'gamepad') this.setInputMode('gamepad')
     if (this.mode === 'title') {
       this.padJump = f.jumpHeld
-      if (f.confirmPressed) this.cb.onPlayRequest?.()
+      if (f.navY < 0) this.cb.onMenuNav?.('up')
+      else if (f.navY > 0) this.cb.onMenuNav?.('down')
+      if (f.navX < 0) this.cb.onMenuNav?.('left')
+      else if (f.navX > 0) this.cb.onMenuNav?.('right')
+      if (f.confirmPressed) this.cb.onMenuNav?.('confirm')
+      if (f.backPressed) this.cb.onMenuNav?.('back')
       return
     }
     if (f.menuPressed) {
       this.exitToMenu()
+      return
+    }
+    // в катсцене B — пропустить
+    if (this.cut) {
+      if (f.poundPressed) this.skipCutscene()
+      if (f.jumpHeld !== this.padJump) {
+        this.padJump = f.jumpHeld
+        this.setJump(f.jumpHeld)
+      }
+      if (f.talkPressed) this.interactQueued = true
       return
     }
     this.padMove.x = f.mx
@@ -510,8 +948,9 @@ export class Game {
     this.poundQueued = true
   }
   rotateCamera(dx: number, dy: number) {
-    this.addCamOff(-dx)
-    this.camPitch = clamp(this.camPitch + dy, -0.05, 1.25)
+    const k = this.settings.camSens
+    this.addCamOff(-dx * k)
+    this.camPitch = clamp(this.camPitch + dy * k, -0.05, 1.25)
   }
   setMuted(m: boolean) {
     this.audio.setMuted(m)
@@ -563,6 +1002,21 @@ export class Game {
     // на узких (портретных) экранах расширяем угол обзора, чтобы всё помещалось
     this.camera.fov = aspect >= 1.3 ? 58 : clamp(58 + (1.3 - aspect) * 34, 58, 82)
     this.camera.updateProjectionMatrix()
+    this.viewShiftApplied = NaN
+    this.applyView()
+  }
+  private viewShiftApplied = 0
+  /** смещение изображения (в меню: вправо и/или вверх) через view offset камеры */
+  private applyView() {
+    const sx = Math.abs(this.menuShift) < 0.002 ? 0 : this.menuShift
+    const sy = Math.abs(this.menuShiftY) < 0.002 ? 0 : this.menuShiftY
+    const key = sx * 1000 + sy
+    if (key === this.viewShiftApplied) return
+    this.viewShiftApplied = key
+    const w = Math.max(1, this.container.clientWidth)
+    const h = Math.max(1, this.container.clientHeight)
+    if (sx === 0 && sy === 0) this.camera.clearViewOffset()
+    else this.camera.setViewOffset(w, h, -sx * w, sy * h, w, h)
   }
   private requestLock() {
     const el = this.renderer.domElement
@@ -590,7 +1044,9 @@ export class Game {
     if (e.code === 'Escape') {
       if (this.mode === 'play') {
         e.preventDefault()
-        this.exitToMenu()
+        // в катсцене Esc пропускает её, в игре — выход в меню
+        if (this.cut) this.skipCutscene()
+        else this.exitToMenu()
       }
       return
     }
@@ -612,7 +1068,7 @@ export class Game {
   private onPointerDown = (e: PointerEvent) => {
     if (e.pointerType === 'mouse') {
       // мышь: камера управляется движением без нажатия (захват курсора)
-      if (this.mode === 'play' && !this.locked) this.requestLock()
+      if (this.mode === 'play' && !this.locked && !this.cut) this.requestLock()
       return
     }
     // касание: свободный палец крутит камеру
@@ -625,7 +1081,7 @@ export class Game {
   private onPointerMove = (e: PointerEvent) => {
     if (e.pointerType === 'mouse') {
       if (this.locked) {
-        if (this.mode === 'play') this.rotateCamera(e.movementX * 0.0032, e.movementY * 0.0026)
+        if (this.mode === 'play' && !this.cut) this.rotateCamera(e.movementX * 0.0032, e.movementY * 0.0026)
       } else {
         const r = this.container.getBoundingClientRect()
         this.mouseN.active = e.target === this.renderer.domElement
@@ -639,13 +1095,13 @@ export class Game {
     const dy = e.clientY - this.lastPY
     this.lastPX = e.clientX
     this.lastPY = e.clientY
-    if (this.mode === 'play') this.rotateCamera(dx * 0.006, dy * 0.0045)
+    if (this.mode === 'play' && !this.cut) this.rotateCamera(dx * 0.006, dy * 0.0045)
   }
   private onPointerUp = (e: PointerEvent) => {
     if (e.pointerId === this.camPointer) this.camPointer = null
   }
   private onWheel = (e: WheelEvent) => {
-    if (this.mode !== 'play') return
+    if (this.mode !== 'play' || this.cut) return
     this.camDistTarget = clamp(this.camDistTarget + e.deltaY * 0.01, 5, 16)
   }
 
@@ -771,7 +1227,7 @@ export class Game {
       const dx = this.pos.x - n.pos.x
       const dz = this.pos.z - n.pos.z
       const d = Math.hypot(dx, dz)
-      if (Math.abs(this.pos.y - n.pos.y) < 3 && d < nd && play && !this.teleporting) {
+      if (Math.abs(this.pos.y - n.pos.y) < 3 && d < nd && play && !this.teleporting && !this.cut) {
         nearest = n
         nd = d
       }
@@ -903,14 +1359,6 @@ export class Game {
     this.emitDialog()
   }
 
-  /** монолог Лугакома в начале новой игры */
-  private startMonologue() {
-    this.dialog = { npc: null, lines: INTRO_LINES, idx: 0, chars: 0, acc: 0 }
-    this.audio.talkStart()
-    this.haptics.talk()
-    this.emitDialog()
-  }
-
   private advanceDialog() {
     const d = this.dialog
     if (!d) return
@@ -928,6 +1376,7 @@ export class Game {
       this.endDialog()
     } else {
       this.audio.talkStart()
+      this.cutLineStart(d.idx)
       this.emitDialog()
     }
   }
@@ -940,6 +1389,8 @@ export class Game {
     if (n) {
       n.talked = true
       this.particles.burst(n.pos.x, n.pos.y + n.rig.height + 0.6, n.pos.z, 22, 4, [0xffe14a, 0xfff6a0, 0xffffff, 0xff9ad2], 0.2, 1.0, 4, -6)
+    } else if (this.cut) {
+      this.finishIntro(false)
     } else if (this.level === 'forest') {
       this.cb.onToast(`Беги вперёд по лесу к компьютеру! ${this.jumpHint()}`, 4200)
     }
@@ -1297,6 +1748,7 @@ export class Game {
     this.save.packets += this.pending
     this.pending = 0
     this.save.tutorialDone = true
+    this.session = false
     writeSave(this.save)
     this.teleporting = null
     this.world.setComputerOn(false)
@@ -1347,7 +1799,7 @@ export class Game {
 
     // камера: в лесу следует вдоль тропы, на ярмарке — свободная
     const free = this.world.freeCam
-    if (this.mode === 'play') {
+    if (this.mode === 'play' && !this.cut) {
       const rot = (this.keys.has('KeyR') ? 1 : 0) - (this.keys.has('KeyQ') ? 1 : 0)
       if (rot) this.addCamOff(rot * dt * 2)
       // мышь без захвата: камера плавно поворачивается, когда курсор у краёв экрана
@@ -1366,10 +1818,26 @@ export class Game {
     }
 
     // физика (в 2 подшага при просадке FPS)
-    const steps = dt > 0.026 ? 2 : 1
-    for (let i = 0; i < steps; i++) this.stepPlayer(dt / steps)
+    if (this.cut) this.updateCutscene(dt)
+    else {
+      const steps = dt > 0.026 ? 2 : 1
+      for (let i = 0; i < steps; i++) this.stepPlayer(dt / steps)
+    }
 
-    if (this.mode === 'play') {
+    // дверь домика закрывается, когда Лугаком ушёл
+    if (this.doorClosing && !this.cut) {
+      this.doorOpenV = Math.max(0, this.doorOpenV - dt / 1.2)
+      if (this.level === 'forest') this.world.setDoorOpen?.(this.doorOpenV)
+      if (this.doorOpenV <= 0) this.doorClosing = false
+    }
+
+    // сцена сдвигается вправо, пока открыто меню
+    const ms = 1 - Math.exp(-5 * dt)
+    this.menuShift = lerp(this.menuShift, this.mode === 'title' ? this.menuShiftTarget : 0, ms)
+    this.menuShiftY = lerp(this.menuShiftY, this.mode === 'title' ? this.menuShiftYTarget : 0, ms)
+    this.applyView()
+
+    if (this.mode === 'play' && !this.cut) {
       // пакеты данных
       const got = this.world.collectBits(this.pos)
       if (got.length) {
@@ -1406,14 +1874,14 @@ export class Game {
 
     // компьютер-телепорт на острове в конце леса
     let useComputer = false
-    if (this.mode === 'play' && this.level === 'forest' && !this.teleporting && !this.dialog && this.grounded && this.pos.y > GOAL.top - 0.6) {
+    if (this.mode === 'play' && !this.cut && this.level === 'forest' && !this.teleporting && !this.dialog && this.grounded && this.pos.y > GOAL.top - 0.6) {
       const cp = this.world.computerPos
       useComputer = Math.hypot(this.pos.x - cp.x, this.pos.z - cp.z) < 3.6
     }
 
     // подсказка «нажми E»
     let prompt: PromptState | null = null
-    if (this.mode === 'play' && !this.dialog && !this.teleporting) {
+    if (this.mode === 'play' && !this.dialog && !this.teleporting && !this.cut) {
       if (useComputer) prompt = { text: 'Включить компьютер', kind: 'use' }
       else if (nearest) prompt = { text: `${nearest.def.species} ${nearest.def.name}`, kind: 'talk' }
     }
@@ -1426,7 +1894,7 @@ export class Game {
     // диалог / взаимодействие
     const spaceAdvance = !!this.dialog && this.jumpAt > this.time - 0.05
     if (this.interactQueued || spaceAdvance) {
-      if (this.mode === 'play' && !this.teleporting) {
+      if (this.mode === 'play' && !this.teleporting && !this.cut?.skipping) {
         if (this.dialog) this.advanceDialog()
         else if (this.interactQueued && this.grounded) {
           if (useComputer) this.startTeleport()
@@ -1494,10 +1962,11 @@ export class Game {
     this.squashV += ((1 - this.squash) * 190 - this.squashV * 13) * dt
     this.squash = clamp(this.squash + this.squashV * dt, 0.5, 1.4)
     const hs = Math.hypot(this.vel.x, this.vel.z)
-    if (hs < 0.3 && this.grounded) this.idleT += dt
+    if (hs < 0.3 && this.grounded && !this.cut) this.idleT += dt
     else this.idleT = 0
     const title = this.mode === 'title'
-    const waving = title || (this.idleT > 3 && this.idleT % 7 < 2.6)
+    const waving = !this.cut && (title || (this.idleT > 3 && this.idleT % 7 < 2.6))
+    const ca = this.cut ? this.cutAnim : null
     if (title) this.facing = lerpAngle(this.facing, this.camYaw + 0.28, 1 - Math.exp(-4 * dt))
     const dig = this.digitize
     this.rig.root.position.set(this.pos.x, this.pos.y + dig * 1.1, this.pos.z)
@@ -1506,16 +1975,19 @@ export class Game {
     animateRaccoon(this.rig, {
       dt,
       t: this.time,
-      speed: clamp(hs / 8.4, 0, 1),
-      grounded: this.grounded,
-      vy: this.vel.y,
+      speed: ca ? ca.speed : clamp(hs / 8.4, 0, 1),
+      grounded: ca ? ca.grounded : this.grounded,
+      vy: ca ? ca.vy : this.vel.y,
       squash: this.squash,
       flip: this.flip,
       spin: this.spin + dig * 18,
       pounding: this.pounding,
       waving,
       talking: !!this.dialog,
-      cheering: !!this.teleporting,
+      cheering: !!this.teleporting || !!ca?.cheering,
+      look: ca?.look,
+      lookUp: ca?.lookUp,
+      alarmed: ca?.alarmed,
     })
 
     this.particles.update(dt)
@@ -1524,6 +1996,17 @@ export class Game {
   }
 
   private updateCamera(dt: number) {
+    if (this.cut) this.updateCutCamera(dt)
+    else this.updateGameCamera(dt)
+    // небо следует за камерой
+    this.world.sky.position.copy(this.camera.position)
+    // тень следует за игроком
+    this.sun.position.set(this.pos.x + 32, this.pos.y + 52, this.pos.z + 24)
+    this.sun.target.position.copy(this.pos)
+    this.sun.target.updateMatrixWorld()
+  }
+
+  private updateGameCamera(dt: number) {
     const cam = this.camera
     const title = this.mode === 'title'
     const free = this.world.freeCam
@@ -1551,7 +2034,9 @@ export class Game {
       target.x += Math.sin(this.camYaw + Math.PI) * 1.4
       target.z += Math.cos(this.camYaw + Math.PI) * 1.4
     }
-    this.camFocus.lerp(target, this.snapCam ? 1 : 1 - Math.exp(-(title ? 20 : 9) * dt))
+    if (this.camEase > 0) this.camEase = Math.max(0, this.camEase - dt)
+    const ease = this.camEase > 0
+    this.camFocus.lerp(target, this.snapCam ? 1 : 1 - Math.exp(-(title ? 20 : ease ? 4 : 9) * dt))
     this.camDist = lerp(this.camDist, distT, this.snapCam ? 1 : 1 - Math.exp(-3 * dt))
     const pitch = pitchT
     const cp = Math.cos(pitch)
@@ -1585,19 +2070,12 @@ export class Game {
     if (this.snapCam) {
       cam.position.copy(want)
       this.snapCam = false
-    } else cam.position.lerp(want, title ? 1 : 1 - Math.exp(-14 * dt))
+    } else cam.position.lerp(want, title ? 1 : 1 - Math.exp(-(ease ? 4 : 14) * dt))
     if (this.shake > 0) {
       this.shake = Math.max(0, this.shake - dt * 2.5)
       cam.position.x += (Math.random() - 0.5) * this.shake * 0.6
       cam.position.y += (Math.random() - 0.5) * this.shake * 0.6
     }
     cam.lookAt(this.camFocus)
-
-    // небо следует за камерой
-    this.world.sky.position.copy(cam.position)
-    // тень следует за игроком
-    this.sun.position.set(this.pos.x + 32, this.pos.y + 52, this.pos.z + 24)
-    this.sun.target.position.copy(this.pos)
-    this.sun.target.updateMatrixWorld()
   }
 }

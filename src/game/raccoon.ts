@@ -330,6 +330,12 @@ export interface RaccoonAnim {
   waving: boolean
   talking: boolean
   cheering?: boolean
+  /** повернуть голову влево/вправо (радианы) — «осматривается» */
+  look?: number
+  /** наклон головы вверх/вниз (радианы, минус — вверх) */
+  lookUp?: number
+  /** испуг / удивление: руки приподняты, рот открыт */
+  alarmed?: boolean
 }
 
 export function animateRaccoon(rig: RaccoonRig, a: RaccoonAnim) {
@@ -390,6 +396,12 @@ export function animateRaccoon(rig: RaccoonRig, a: RaccoonAnim) {
     alz = 0.5 + Math.sin(a.t * 7) * 0.3
     alx = -0.5
   }
+  if (a.alarmed && a.grounded && !a.cheering) {
+    alz = 1.5 + Math.sin(a.t * 16) * 0.1
+    arz = -alz
+    alx = -0.2
+    arx = -0.2
+  }
   legL.rotation.x = lerp(legL.rotation.x, lx)
   legR.rotation.x = lerp(legR.rotation.x, rx)
   armL.rotation.x = lerp(armL.rotation.x, alx)
@@ -410,10 +422,11 @@ export function animateRaccoon(rig: RaccoonRig, a: RaccoonAnim) {
   body.scale.set(1 / Math.sqrt(sq), sq, 1 / Math.sqrt(sq))
   torso.rotation.y = a.grounded ? Math.sin(rig.phase) * 0.14 * a.speed : 0
   torso.rotation.x = a.grounded ? 0.12 * a.speed : -0.08
-  head.rotation.y = lerp(head.rotation.y, a.talking ? Math.sin(a.t * 3) * 0.12 : 0)
+  head.rotation.y = lerp(head.rotation.y, (a.look ?? 0) + (a.talking ? Math.sin(a.t * 3) * 0.12 : 0))
   head.rotation.x = lerp(
     head.rotation.x,
-    a.cheering ? -0.25 + Math.sin(a.t * 13) * 0.06 : a.talking ? Math.sin(a.t * 6) * 0.06 : a.grounded ? -0.1 * a.speed : -a.vy * 0.012,
+    (a.lookUp ?? 0) +
+      (a.cheering ? -0.25 + Math.sin(a.t * 13) * 0.06 : a.talking ? Math.sin(a.t * 6) * 0.06 : a.grounded ? -0.1 * a.speed : -a.vy * 0.012),
   )
   head.rotation.z = lerp(head.rotation.z, a.cheering ? Math.sin(a.t * 6.5) * 0.18 : a.waving ? Math.sin(a.t * 3) * 0.08 : 0)
 
@@ -421,6 +434,7 @@ export function animateRaccoon(rig: RaccoonRig, a: RaccoonAnim) {
   let jawTarget = 0.05
   if (a.cheering) jawTarget = 0.62 + Math.sin(a.t * 13) * 0.1
   else if (a.talking) jawTarget = 0.2 + Math.abs(Math.sin(a.t * 12)) * 0.4
+  else if (a.alarmed) jawTarget = 0.5
   else if (!a.grounded) jawTarget = 0.42
   else if (a.speed > 0.5) jawTarget = 0.1
   rig.jawOpen = lerp(rig.jawOpen, jawTarget)

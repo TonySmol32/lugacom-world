@@ -23,6 +23,11 @@ export interface PadFrame {
   menuPressed: boolean
   /** A / Start — подтверждение в меню и на финише */
   confirmPressed: boolean
+  /** B — «назад» в меню / пропуск катсцены */
+  backPressed: boolean
+  /** навигация по меню: однократные импульсы (D-pad или левый стик), -1 = влево / вверх, +1 = вправо / вниз */
+  navX: number
+  navY: number
   /** любое «живое» действие — переключает подсказки на геймпад */
   activity: boolean
 }
@@ -40,6 +45,9 @@ const EMPTY: PadFrame = {
   talkPressed: false,
   menuPressed: false,
   confirmPressed: false,
+  backPressed: false,
+  navX: 0,
+  navY: 0,
   activity: false,
 }
 
@@ -54,6 +62,7 @@ function stick(x: number, y: number): [number, number] {
 
 export class PadInput {
   private prev: boolean[] = []
+  private prevNav = { x: 0, y: 0 }
   private idx = -1
   style: PadStyle = 'xbox'
   name = ''
@@ -77,6 +86,7 @@ export class PadInput {
     if (!gp) {
       this.idx = -1
       this.prev = []
+      this.prevNav = { x: 0, y: 0 }
       return EMPTY
     }
     if (gp.index !== this.idx) {
@@ -99,6 +109,13 @@ export class PadInput {
     if (cur[12]) my += 1
     if (cur[13]) my -= 1
 
+    // направление для меню: D-pad или левый стик с порогом; сообщаем только о смене направления
+    const rawX = cur[14] ? -1 : cur[15] ? 1 : ax(0) < -0.6 ? -1 : ax(0) > 0.6 ? 1 : 0
+    const rawY = cur[12] ? -1 : cur[13] ? 1 : ax(1) < -0.6 ? -1 : ax(1) > 0.6 ? 1 : 0
+    const navX = rawX !== this.prevNav.x ? rawX : 0
+    const navY = rawY !== this.prevNav.y ? rawY : 0
+    this.prevNav = { x: rawX, y: rawY }
+
     const f: PadFrame = {
       connected: true,
       mx,
@@ -114,6 +131,9 @@ export class PadInput {
       talkPressed: edge(2) || edge(3),
       menuPressed: edge(9) || edge(8),
       confirmPressed: edge(0) || edge(9),
+      backPressed: edge(1),
+      navX,
+      navY,
       activity: false,
     }
     let any = false

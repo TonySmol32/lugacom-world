@@ -1,62 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Game, type DialogState, type ProgressState, type PromptState } from './game/Game'
 import type { InputMode, PadStyle } from './game/input'
-
-const isTouchDevice = () =>
-  typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches || 'ontouchstart' in window)
-
-/* ---------------------------------------------------------------- полный экран */
-type FsDoc = Document & {
-  webkitFullscreenElement?: Element | null
-  webkitFullscreenEnabled?: boolean
-  webkitExitFullscreen?: () => Promise<void> | void
-}
-type FsEl = HTMLElement & { webkitRequestFullscreen?: () => Promise<void> | void }
-
-const fsActive = () => {
-  const d = document as FsDoc
-  return !!(d.fullscreenElement || d.webkitFullscreenElement)
-}
-const fsSupported = () => {
-  const d = document as FsDoc
-  return !!(d.fullscreenEnabled || d.webkitFullscreenEnabled)
-}
-async function toggleFullscreen() {
-  const d = document as FsDoc
-  try {
-    if (fsActive()) {
-      await (d.exitFullscreen?.() ?? d.webkitExitFullscreen?.())
-      ;(screen.orientation as ScreenOrientation & { unlock?: () => void })?.unlock?.()
-    } else {
-      const el = document.documentElement as FsEl
-      await (el.requestFullscreen?.({ navigationUI: 'hide' }) ?? el.webkitRequestFullscreen?.())
-      if (isTouchDevice()) {
-        try {
-          await (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> }).lock?.('landscape')
-        } catch {
-          /* не везде поддерживается */
-        }
-      }
-    }
-  } catch {
-    /* пользователь отклонил или не поддерживается */
-  }
-}
-
-function useFullscreen() {
-  const [active, setActive] = useState(fsActive)
-  const [supported] = useState(fsSupported)
-  useEffect(() => {
-    const h = () => setActive(fsActive())
-    document.addEventListener('fullscreenchange', h)
-    document.addEventListener('webkitfullscreenchange', h)
-    return () => {
-      document.removeEventListener('fullscreenchange', h)
-      document.removeEventListener('webkitfullscreenchange', h)
-    }
-  }, [])
-  return { active, supported, toggle: toggleFullscreen }
-}
+import { loadSettings, writeSettings, type Settings } from './game/settings'
+import { CutsceneOverlay, BAR } from './ui/CutsceneOverlay'
+import { exitFullscreen, isTouchDevice, useFullscreen } from './ui/fullscreen'
+import { MainMenu } from './ui/MainMenu'
+import type { NavDir } from './ui/nav'
+import { PacketCounter } from './ui/PacketCounter'
 
 function VibeIcon({ off }: { off: boolean }) {
   return (
@@ -317,16 +267,18 @@ export default function App() {
   const [progress, setProgress] = useState<ProgressState>({ bits: 0, total: 0, pct: 0, packets: 0, level: 'forest', levelName: 'Лес Интернета' })
   const [toast, setToast] = useState<{ msg: string; id: number } | null>(null)
   const [fade, setFade] = useState({ alpha: 0, ms: 0 })
+  const [curtain, setCurtain] = useState({ alpha: 0, ms: 0 })
+  const [cutscene, setCutscene] = useState(false)
   const [card, setCard] = useState<{ title: string; sub: string; id: number } | null>(null)
   const [muted, setMuted] = useState(false)
   const [inputMode, setInputMode] = useState<InputMode>(() => (isTouchDevice() ? 'touch' : 'keyboard'))
   const [padStyle, setPadStyle] = useState<PadStyle>('xbox')
-  const [vibe, setVibe] = useState(true)
-  const [confirmNew, setConfirmNew] = useState(false)
+  const [settings, setSettings] = useState<Settings>(loadSettings)
+  const [, setMenuTick] = useState(0)
+  const [side, setSide] = useState(() => window.innerWidth > window.innerHeight && window.innerWidth >= 520)
   const touch = inputMode === 'touch'
   const pad = inputMode === 'gamepad'
   const L = padStyle === 'ps' ? { a: '✕', b: '○', x: '□', start: 'Options' } : { a: 'A', b: 'B', x: 'X', start: 'Start' }
-  const playRef = useRef<() => void>(() => {})
   const [pulse, setPulse] = useState(0)
   const [locked, setLocked] = useState(false)
   const [portrait, setPortrait] = useState(() => window.innerHeight > window.innerWidth)
@@ -334,8 +286,10 @@ export default function App() {
   const fs = useFullscreen()
   const toastTimer = useRef<number | null>(null)
   const cardTimer = useRef<number | null>(null)
-  const confirmTimer = useRef<number | null>(null)
   const lastPackets = useRef(-1)
+  const navRef = useRef<((d: NavDir) => void) | null>(null)
+  const busy = useRef(false)
+  const settingsRef = useRef(settings)
 
   useEffect(() => {
     if (!mountRef.current) return
@@ -348,6 +302,8 @@ export default function App() {
         lastPackets.current = p.packets
       },
       onFade: (alpha, ms) => setFade({ alpha, ms }),
+      onCurtain: (alpha, ms) => setCurtain({ alpha, ms }),
+      onCutscene: setCutscene,
       onLevelTitle: (title, sub) => {
         setCard({ title, sub, id: Date.now() })
         if (cardTimer.current) window.clearTimeout(cardTimer.current)
@@ -355,18 +311,21 @@ export default function App() {
       },
       onLock: setLocked,
       onExit: () => {
+        busy.current = false
         setStarted(false)
         setDialog(null)
         setPrompt(null)
         setToast(null)
         setCard(null)
-        setConfirmNew(false)
+        setCutscene(false)
+        setCurtain({ alpha: 0, ms: 0 })
+        setMenuTick((t) => t + 1)
       },
       onInputMode: (m, st) => {
         setInputMode(m)
         setPadStyle(st)
       },
-      onPlayRequest: () => playRef.current(),
+      onMenuNav: (n) => navRef.current?.(n),
       onToast: (msg, ms = 3000) => {
         setToast({ msg, id: Date.now() })
         if (toastTimer.current) window.clearTimeout(toastTimer.current)
@@ -374,6 +333,7 @@ export default function App() {
       },
     })
     gameRef.current = g
+    g.applySettings(settingsRef.current)
     setGame(g)
     return () => {
       g.dispose()
@@ -381,13 +341,15 @@ export default function App() {
       setGame(null)
       if (toastTimer.current) window.clearTimeout(toastTimer.current)
       if (cardTimer.current) window.clearTimeout(cardTimer.current)
-      if (confirmTimer.current) window.clearTimeout(confirmTimer.current)
     }
   }, [])
 
-  // поворот экрана
+  // поворот экрана / раскладка меню
   useEffect(() => {
-    const r = () => setPortrait(window.innerHeight > window.innerWidth)
+    const r = () => {
+      setPortrait(window.innerHeight > window.innerWidth)
+      setSide(window.innerWidth > window.innerHeight && window.innerWidth >= 520)
+    }
     window.addEventListener('resize', r)
     window.addEventListener('orientationchange', r)
     return () => {
@@ -395,6 +357,11 @@ export default function App() {
       window.removeEventListener('orientationchange', r)
     }
   }, [])
+
+  // в меню сцена сдвигается: персонаж виден рядом с кнопками, а не прячется за ними
+  useEffect(() => {
+    game?.setMenuLayout(side ? 0.2 : 0, side ? 0 : 0.13)
+  }, [game, side])
 
   // запрет жестов браузера (масштаб, прокрутка, долгое нажатие) во время игры
   useEffect(() => {
@@ -409,36 +376,40 @@ export default function App() {
     }
   }, [])
 
-  /** «ИГРАТЬ» / «ПРОДОЛЖИТЬ»: на первом запуске — обучение, дальше — Ярмарка */
-  const play = useCallback(() => {
-    gameRef.current?.start()
+  /** «НОВАЯ ИГРА»: плавное затемнение → катсцена */
+  const startNew = useCallback(() => {
+    const g = gameRef.current
+    if (!g || busy.current) return
+    busy.current = true
+    setCurtain({ alpha: 1, ms: 380 })
+    window.setTimeout(() => {
+      g.newGame()
+      setStarted(true)
+    }, 420)
+  }, [])
+
+  /** «ПРОДОЛЖИТЬ» */
+  const continueGame = useCallback(() => {
+    const g = gameRef.current
+    if (!g || busy.current || !g.canContinue) return
+    g.continueGame()
     setStarted(true)
   }, [])
-  playRef.current = play
 
-  const startNew = () => {
-    if (gameRef.current?.hasSave && !confirmNew) {
-      setConfirmNew(true)
-      if (confirmTimer.current) window.clearTimeout(confirmTimer.current)
-      confirmTimer.current = window.setTimeout(() => setConfirmNew(false), 4000)
-      return
+  const updateSettings = useCallback((patch: Partial<Settings>) => {
+    const next = { ...settingsRef.current, ...patch }
+    settingsRef.current = next
+    setSettings(next)
+    writeSettings(next)
+    const g = gameRef.current
+    if (!g) return
+    g.applySettings(next)
+    // небольшой звуковой отклик, чтобы было слышно, что изменилось
+    if (patch.music !== undefined || patch.sfx !== undefined) {
+      g.audio.init()
+      if (patch.sfx !== undefined) g.audio.bit()
     }
-    setConfirmNew(false)
-    gameRef.current?.newGame()
-    setStarted(true)
-  }
-
-  useEffect(() => {
-    if (started) return
-    const h = (e: KeyboardEvent) => {
-      if (e.code === 'Enter' || e.code === 'Space') {
-        e.preventDefault()
-        play()
-      }
-    }
-    window.addEventListener('keydown', h)
-    return () => window.removeEventListener('keydown', h)
-  }, [started, play])
+  }, [])
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -460,18 +431,12 @@ export default function App() {
     })
   }
 
-  const toggleVibe = () => {
-    setVibe((v) => {
-      gameRef.current?.setVibration(!v)
-      return !v
-    })
-  }
-
-  const hasSave = !!game?.hasSave
+  const vibe = settings.vibration
   const inFair = progress.level === 'fair'
   const hudBtn =
     'game-font flex h-11 w-11 items-center justify-center rounded-full border-4 border-[#1d1458] bg-[#2b2090]/85 text-xl text-white shadow-lg hover:brightness-125 active:scale-90'
   const key = 'text-[#ffd93b]'
+  const canContinue = !!game?.canContinue
 
   return (
     <div className="game-font fixed inset-0 overflow-hidden text-white" style={{ touchAction: 'none' }}>
@@ -496,7 +461,7 @@ export default function App() {
           </button>
         )}
         {started && (touch || pad) && (
-          <button onClick={toggleVibe} className={hudBtn} title={vibe ? 'Вибрация: вкл' : 'Вибрация: выкл'} aria-label="Вибрация">
+          <button onClick={() => updateSettings({ vibration: !vibe })} className={hudBtn} title={vibe ? 'Вибрация: вкл' : 'Вибрация: выкл'} aria-label="Вибрация">
             <VibeIcon off={!vibe} />
           </button>
         )}
@@ -507,86 +472,65 @@ export default function App() {
         )}
       </div>
 
-      {/* ---------- ТИТУЛ ---------- */}
+      {/* ---------- ГЛАВНОЕ МЕНЮ ---------- */}
       {!started && (
-        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-between py-[4vh]">
-          <div className="text-center">
-            <div className="game-font mb-1 text-xs tracking-[0.3em] text-white/90 outlined sm:text-lg">3D ПЛАТФОРМЕР</div>
-            <h1 className="title-main leading-none" style={{ fontSize: 'min(17vw, 22vh, 9rem)' }}>
-              ЛУГАКОМ
-            </h1>
-            <div className="game-font mt-1 text-lg text-[#9ff3ff] outlined sm:mt-2 sm:text-3xl">{hasSave ? 'Ярмарка Интернет' : 'Волшебный лес Интернета'}</div>
-            {hasSave && (
-              <div className="mx-auto mt-2 flex w-fit items-center gap-2 rounded-full border-4 border-[#1d1458] bg-[#2b2090]/85 px-4 py-0.5 text-lg shadow-lg sm:text-2xl">
-                <span className="text-[#59e0ff]">◆</span>
-                <span className="outlined">× {game?.packetsTotal ?? 0}</span>
-              </div>
-            )}
-          </div>
-          <div className="pointer-events-auto flex flex-col items-center gap-3">
-            <button
-              onClick={play}
-              className="anim-pulse game-font rounded-full border-[5px] border-[#1d1458] bg-gradient-to-b from-[#7dff9a] to-[#1fc95a] px-12 py-2 text-3xl text-[#0d3a1c] shadow-[0_8px_0_#157a3a,0_14px_24px_rgba(0,0,0,0.35)] transition hover:brightness-110 active:translate-y-1 sm:px-14 sm:py-3 sm:text-4xl"
-            >
-              {hasSave ? 'ПРОДОЛЖИТЬ' : 'ИГРАТЬ'}
-            </button>
-            {hasSave && (
-              <button
-                onClick={startNew}
-                className={`game-font rounded-full border-4 border-[#1d1458] px-6 py-1 text-base shadow-[0_5px_0_#1d1458] transition hover:brightness-125 active:translate-y-1 sm:text-lg ${
-                  confirmNew ? 'bg-gradient-to-b from-[#ff8a7a] to-[#e0453a] text-white' : 'bg-[#2b2090] text-white'
-                }`}
-              >
-                {confirmNew ? 'ТОЧНО? ПРОГРЕСС БУДЕТ СБРОШЕН' : 'НОВАЯ ИГРА'}
-              </button>
-            )}
-            <div className="game-font px-4 text-center text-sm text-white/90 outlined sm:text-base">
-              {touch
-                ? hasSave
-                  ? 'коснись «ПРОДОЛЖИТЬ»'
-                  : 'коснись «ИГРАТЬ»'
-                : pad
-                  ? `нажми ${L.a} или ${L.start} на геймпаде`
-                  : 'нажми Enter или Пробел (или A на геймпаде) · мышью можно крутить камеру без нажатия'}
-            </div>
-          </div>
-        </div>
+        <MainMenu
+          side={side}
+          canContinue={canContinue}
+          continueName={game?.levelName ?? ''}
+          packets={game?.packetsTotal ?? 0}
+          hasProgress={canContinue}
+          settings={settings}
+          onSettings={updateSettings}
+          onNewGame={startNew}
+          onContinue={continueGame}
+          onWipe={() => {
+            gameRef.current?.wipeProgress()
+            setMenuTick((t) => t + 1)
+          }}
+          onBye={(open) => {
+            const g = gameRef.current
+            if (open) {
+              g?.audio.setMusicLevel(0)
+              void exitFullscreen()
+            } else g?.audio.setMusicLevel(0.55)
+          }}
+          inputMode={inputMode}
+          padStyle={padStyle}
+          fs={fs}
+          navRef={navRef}
+        />
       )}
 
       {/* ---------- HUD ---------- */}
       {started && (
         <>
-          <div
-            className="pointer-events-none absolute z-20"
-            style={{
-              left: 'max(12px, calc(env(safe-area-inset-left) + 8px))',
-              top: 'max(12px, calc(env(safe-area-inset-top) + 8px))',
-            }}
-          >
+          {!cutscene && (
             <div
-              key={pulse}
-              className={`flex w-fit items-center gap-2 rounded-full border-4 border-[#1d1458] bg-[#2b2090]/85 px-3 py-1 shadow-lg sm:px-4 sm:py-1.5 ${pulse ? 'anim-bump' : ''}`}
-              title="Пакеты данных"
+              className="pointer-events-none absolute z-20"
+              style={{
+                left: 'max(12px, calc(env(safe-area-inset-left) + 8px))',
+                top: 'max(12px, calc(env(safe-area-inset-top) + 8px))',
+              }}
             >
-              <span className="text-2xl leading-none text-[#59e0ff] drop-shadow sm:text-3xl">◆</span>
-              <span className="text-xl outlined sm:text-2xl">× {progress.packets}</span>
-            </div>
-            <div className="mt-2 w-[150px] sm:w-[240px]">
-              <div className="flex items-center justify-between text-xs text-white/90 outlined">
-                <span>{progress.levelName}</span>
-                {!inFair && <span>{progress.pct}%</span>}
-              </div>
-              {!inFair ? (
-                <div className="mt-0.5 h-3 overflow-hidden rounded-full border-[3px] border-[#1d1458] bg-black/35">
-                  <div className="h-full rounded-full bg-gradient-to-r from-[#1d4be8] to-[#19d6a0] transition-[width] duration-300" style={{ width: `${progress.pct}%` }} />
+              <PacketCounter value={progress.packets} pulse={pulse} />
+              <div className="mt-2 w-[150px] sm:w-[240px]">
+                <div className="flex items-center justify-between text-xs text-white/90 outlined">
+                  <span>{progress.levelName}</span>
+                  {!inFair && <span>{progress.pct}%</span>}
                 </div>
-              ) : (
-                <div className="mt-0.5 text-[11px] text-[#ffe14a] outlined">лавки закрыты — скоро открытие</div>
-              )}
+                {!inFair ? (
+                  <div className="mt-0.5 h-3 overflow-hidden rounded-full border-[3px] border-[#1d1458] bg-black/35">
+                    <div className="h-full rounded-full bg-gradient-to-r from-[#1d4be8] to-[#19d6a0] transition-[width] duration-300" style={{ width: `${progress.pct}%` }} />
+                  </div>
+                ) : (
+                  <div className="mt-0.5 text-[11px] text-[#ffe14a] outlined">лавки закрыты — скоро открытие</div>
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
-          {!touch && !dialog && (
+          {!touch && !dialog && !cutscene && (
             <div className="pointer-events-none absolute bottom-3 left-3 hidden rounded-2xl bg-black/35 px-4 py-2 text-[13px] leading-relaxed text-white/90 backdrop-blur-sm md:block">
               {pad ? (
                 <>
@@ -611,7 +555,7 @@ export default function App() {
             </div>
           )}
 
-          {touch && portrait && !rotateHintOff && !dialog && (
+          {touch && portrait && !rotateHintOff && !dialog && !cutscene && (
             <button
               onClick={() => setRotateHintOff(true)}
               className="anim-pop absolute left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border-4 border-[#1d1458] bg-[#2b2090]/90 px-4 py-1.5 text-sm shadow-lg"
@@ -632,7 +576,7 @@ export default function App() {
           )}
 
           {card && (
-            <div key={`card-${card.id}`} className="anim-card pointer-events-none absolute inset-x-0 z-30 flex flex-col items-center px-4 text-center" style={{ top: '24%' }}>
+            <div key={`card-${card.id}`} className="anim-card pointer-events-none absolute inset-x-0 z-30 flex flex-col items-center px-4 text-center" style={{ top: cutscene ? '16%' : '24%' }}>
               <div className="game-font mb-1 text-xs tracking-[0.3em] text-white/90 outlined sm:text-base">УРОВЕНЬ</div>
               <div className="title-main leading-none" style={{ fontSize: 'clamp(30px, min(10vw, 12vh), 84px)' }}>
                 {card.title.toUpperCase()}
@@ -662,8 +606,11 @@ export default function App() {
 
           {dialog && (
             <div
-              className="anim-pop absolute left-1/2 z-20 w-[min(94vw,820px)] -translate-x-1/2 cursor-pointer"
-              style={{ transform: 'translateX(-50%)', bottom: 'max(10px, calc(env(safe-area-inset-bottom) + 6px))' }}
+              className="anim-pop absolute left-1/2 z-[27] w-[min(94vw,820px)] -translate-x-1/2 cursor-pointer"
+              style={{
+                transform: 'translateX(-50%)',
+                bottom: cutscene ? `calc(${BAR} + 10px)` : 'max(10px, calc(env(safe-area-inset-bottom) + 6px))',
+              }}
               onClick={() => gameRef.current?.interact()}
             >
               <div
@@ -689,9 +636,12 @@ export default function App() {
             </div>
           )}
 
-          {touch && game && !dialog && <TouchControls game={game} prompt={prompt} />}
+          {touch && game && !dialog && !cutscene && <TouchControls game={game} prompt={prompt} />}
         </>
       )}
+
+      {/* ---------- кино-полосы и «пропустить» ---------- */}
+      <CutsceneOverlay active={started && cutscene} onSkip={() => gameRef.current?.skipCutscene()} mode={inputMode} style={padStyle} />
 
       {/* ---------- затемнение при телепорте ---------- */}
       <div
@@ -701,6 +651,11 @@ export default function App() {
           transition: `opacity ${fade.ms}ms ease-in-out`,
           background: 'radial-gradient(circle at 50% 55%, #ffffff 0%, #b8f6ff 30%, #59e0ff 65%, #1d4be8 100%)',
         }}
+      />
+      {/* ---------- чёрный занавес: начало и пропуск катсцены ---------- */}
+      <div
+        className="pointer-events-none absolute inset-0 z-[45] bg-black"
+        style={{ opacity: curtain.alpha, transition: `opacity ${curtain.ms}ms ease-in-out` }}
       />
     </div>
   )
