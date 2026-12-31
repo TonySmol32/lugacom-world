@@ -2,6 +2,8 @@ import * as THREE from 'three'
 import { box, clamp, lerp, mat, mesh, rng, smooth } from './materials'
 import { taperGeo } from './pixel'
 import { PacketField, glowTexture } from './packets'
+import type { OccluderFader } from './camFade'
+import type { QuestApi } from './fairQuest'
 
 // =====================================================================
 //  Коридорный уровень «Лес Интернета»
@@ -114,6 +116,10 @@ export interface CrateHit {
   y: number
   z: number
   n: number
+  /** из ящика выпал ключ (квест Филина) */
+  key?: boolean
+  /** ящик пока не открыть (квест ещё не начат) */
+  locked?: boolean
 }
 
 export interface World {
@@ -151,6 +157,10 @@ export interface World {
   onEnter: () => void
   /** открыть / закрыть дверь домика (0..1) — для вступительной катсцены */
   setDoorOpen?: (v: number) => void
+  /** прозрачные преграды между камерой и героем (только ярмарка) */
+  fader?: OccluderFader
+  /** квест Филина (только ярмарка) */
+  quest?: QuestApi
 }
 
 // ---------------------------------------------------------------- текстуры

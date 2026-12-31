@@ -18,6 +18,8 @@ export interface PadFrame {
   jumpHeld: boolean
   jumpPressed: boolean
   poundPressed: boolean
+  /** RT / L3 удерживается — спринт */
+  sprintHeld: boolean
   talkPressed: boolean
   /** Start / Back */
   menuPressed: boolean
@@ -42,6 +44,7 @@ const EMPTY: PadFrame = {
   jumpHeld: false,
   jumpPressed: false,
   poundPressed: false,
+  sprintHeld: false,
   talkPressed: false,
   menuPressed: false,
   confirmPressed: false,
@@ -125,8 +128,9 @@ export class PadInput {
       camRot: (cur[5] ? 1 : 0) - (cur[4] ? 1 : 0),
       jumpHeld: cur[0],
       jumpPressed: edge(0),
-      // B, LT, RT — удар вниз
-      poundPressed: edge(1) || edge(6) || edge(7),
+      // B, LT — удар вниз; RT или нажатие левого стика — спринт
+      poundPressed: edge(1) || edge(6),
+      sprintHeld: cur[7] || cur[10],
       // X, Y — говорить
       talkPressed: edge(2) || edge(3),
       menuPressed: edge(9) || edge(8),

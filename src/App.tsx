@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Game, type DialogState, type ProgressState, type PromptState } from './game/Game'
+import { Game, type DialogState, type ProgressState, type PromptState, type QuestState } from './game/Game'
 import type { InputMode, PadStyle } from './game/input'
 import { loadSettings, writeSettings, type Settings } from './game/settings'
 import { CutsceneOverlay, BAR } from './ui/CutsceneOverlay'
@@ -45,6 +45,18 @@ function FullscreenIcon({ active }: { active: boolean }) {
           <path d="M20 15v5h-5" />
         </>
       )}
+    </svg>
+  )
+}
+
+/** Золотой ключ квеста: яркий, если уже найден, и тусклый, если ещё нет */
+function KeyIcon({ got }: { got: boolean }) {
+  return (
+    <svg viewBox="0 0 24 24" className={`h-5 w-5 sm:h-6 sm:w-6 ${got ? 'drop-shadow-[0_0_4px_rgba(255,216,74,0.9)]' : 'opacity-35'}`} fill="none" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="8" cy="8" r="4.6" fill={got ? '#ffd84a' : '#ffffff'} stroke="#7a4a00" strokeWidth="1.6" />
+      <circle cx="8" cy="8" r="1.7" fill="#2b2090" />
+      <path d="M11.5 11.5 20 20M16.4 16.4l2.6-2.6M13.8 13.8l2-2" stroke={got ? '#ffd84a' : '#ffffff'} strokeWidth="3" />
+      <path d="M11.5 11.5 20 20" stroke="#7a4a00" strokeWidth="0.9" />
     </svg>
   )
 }
@@ -191,7 +203,11 @@ function ActionBtn({
       onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => {
         e.preventDefault()
-        e.currentTarget.setPointerCapture(e.pointerId)
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId)
+        } catch {
+          /* захват указателя недоступен — кнопка всё равно сработает */
+        }
         onDown()
       }}
       onPointerUp={() => onUp?.()}
@@ -208,9 +224,43 @@ function ActionBtn({
   )
 }
 
+/** Кнопка спринта: короткое касание — включить/выключить, удержание — бежать, пока держишь */
+function SprintBtn({ game, style }: { game: Game; style: React.CSSProperties }) {
+  const [on, setOn] = useState(false)
+  const downAt = useRef(0)
+  const wasOn = useRef(false)
+  const set = (v: boolean) => {
+    setOn(v)
+    game.setSprint(v)
+  }
+  useEffect(() => () => game.setSprint(false), [game])
+  return (
+    <ActionBtn
+      label="»"
+      sub="СПРИНТ"
+      color={on ? 'linear-gradient(180deg,#fde047,#f59e0b)' : 'linear-gradient(180deg,#a78bfa,#6d28d9)'}
+      size={1.0}
+      highlight={on}
+      style={style}
+      onDown={() => {
+        downAt.current = performance.now()
+        wasOn.current = on
+        if (!on) set(true)
+        else set(false)
+      }}
+      onUp={() => {
+        // долгое удержание: бежим, пока палец на кнопке
+        if (downAt.current && !wasOn.current && performance.now() - downAt.current > 380) set(false)
+        downAt.current = 0
+      }}
+    />
+  )
+}
+
 function TouchControls({ game, prompt }: { game: Game; prompt: PromptState | null }) {
   const canTalk = !!prompt
   const use = prompt?.kind === 'use'
+  const portal = prompt?.icon === 'portal'
   return (
     <>
       <Joystick game={game} />
@@ -241,9 +291,10 @@ function TouchControls({ game, prompt }: { game: Game; prompt: PromptState | nul
             style={{ right: `calc(${UNIT} * 1.75)`, bottom: `calc(${UNIT} * 0.1)` }}
             onDown={() => game.pound()}
           />
+          <SprintBtn game={game} style={{ right: `calc(${UNIT} * 1.62)`, bottom: `calc(${UNIT} * 1.42)` }} />
           <ActionBtn
-            label={use ? '💻' : '💬'}
-            sub={use ? 'ВКЛЮЧИТЬ' : 'ГОВОРИТЬ'}
+            label={use ? (portal ? '🌀' : '💻') : '💬'}
+            sub={use ? (portal ? 'ВОЙТИ' : 'ВКЛЮЧИТЬ') : 'ГОВОРИТЬ'}
             color="linear-gradient(180deg,#60a5fa,#2563eb)"
             size={1.1}
             highlight={canTalk}
@@ -266,6 +317,7 @@ export default function App() {
   const [prompt, setPrompt] = useState<PromptState | null>(null)
   const [progress, setProgress] = useState<ProgressState>({ bits: 0, total: 0, pct: 0, packets: 0, level: 'forest', levelName: 'Лес Интернета' })
   const [toast, setToast] = useState<{ msg: string; id: number } | null>(null)
+  const [quest, setQuest] = useState<QuestState | null>(null)
   const [fade, setFade] = useState({ alpha: 0, ms: 0 })
   const [curtain, setCurtain] = useState({ alpha: 0, ms: 0 })
   const [cutscene, setCutscene] = useState(false)
@@ -296,6 +348,7 @@ export default function App() {
     const g = new Game(mountRef.current, {
       onDialog: setDialog,
       onPrompt: setPrompt,
+      onQuest: setQuest,
       onProgress: (p) => {
         setProgress(p)
         if (lastPackets.current >= 0 && p.packets > lastPackets.current) setPulse((x) => x + 1)
@@ -527,6 +580,23 @@ export default function App() {
                   <div className="mt-0.5 text-[11px] text-[#ffe14a] outlined">лавки закрыты — скоро открытие</div>
                 )}
               </div>
+              {quest && (
+                <div className="mt-2 w-[168px] rounded-2xl border-[3px] border-[#1d1458] bg-[#2b2090]/85 px-3 py-1.5 shadow-lg sm:w-[270px]" key={`q${quest.stage}`}>
+                  <div className="text-[10px] tracking-[0.22em] text-[#ffe14a]">ЗАДАНИЕ ФИЛИНА</div>
+                  <div className="text-[13px] leading-tight sm:text-base">{quest.title}</div>
+                  {quest.stage === 1 && (
+                    <div className="mt-1 flex items-center gap-2">
+                      {quest.keys.map((got, i) => (
+                        <span key={i} className="flex items-center gap-1 text-[10px] text-white/80 sm:text-xs" title={['Башня', 'Крыша', 'Ящик'][i]}>
+                          <KeyIcon got={got} />
+                          {['башня', 'крыша', 'ящик'][i]}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div className={`mt-0.5 text-[10px] leading-tight text-white/70 sm:text-[11px] ${quest.stage === 1 ? 'hidden sm:block' : ''}`}>{quest.hint}</div>
+                </div>
+              )}
             </div>
           )}
 
@@ -534,7 +604,8 @@ export default function App() {
             <div className="pointer-events-none absolute bottom-3 left-3 hidden rounded-2xl bg-black/35 px-4 py-2 text-[13px] leading-relaxed text-white/90 backdrop-blur-sm md:block">
               {pad ? (
                 <>
-                  <b className={key}>Левый стик</b> — бег &nbsp;·&nbsp; <b className={key}>{L.a}</b> — прыжок (жми подряд — двойной прыжок с сальто!)
+                  <b className={key}>Левый стик</b> — бег &nbsp;·&nbsp; <b className={key}>{padStyle === 'ps' ? 'R2' : 'RT'} / {padStyle === 'ps' ? 'L3' : 'LS'}</b> — спринт &nbsp;·&nbsp;{' '}
+                  <b className={key}>{L.a}</b> — прыжок (жми подряд — двойной прыжок с сальто!)
                   <br />
                   <b className={key}>{L.b}</b> — удар вниз в прыжке (разбивает ящики!) &nbsp;·&nbsp; <b className={key}>{L.x}</b> — говорить / включить &nbsp;·&nbsp;{' '}
                   <b className={key}>Правый стик</b> / <b className={key}>LB RB</b> — камера
@@ -543,9 +614,9 @@ export default function App() {
                 </>
               ) : (
                 <>
-                  <b className={key}>WASD</b> / стрелки — бег &nbsp;·&nbsp; <b className={key}>Пробел</b> — прыжок (жми подряд — двойной прыжок с сальто!)
+                  <b className={key}>WASD</b> / стрелки — бег &nbsp;·&nbsp; <b className={key}>Shift</b> — спринт (держи) &nbsp;·&nbsp; <b className={key}>Пробел</b> — прыжок (жми подряд — двойной прыжок с сальто!)
                   <br />
-                  <b className={key}>Shift</b> — удар вниз в прыжке (разбивает ящики!) &nbsp;·&nbsp; <b className={key}>E</b> — говорить / включить &nbsp;·&nbsp;{' '}
+                  <b className={key}>X</b> / <b className={key}>C</b> — удар вниз в прыжке (разбивает ящики!) &nbsp;·&nbsp; <b className={key}>E</b> — говорить / включить &nbsp;·&nbsp;{' '}
                   <b className={key}>Мышь</b> / <b className={key}>Q R</b> — камера (без нажатия) &nbsp;·&nbsp; <b className={key}>M</b> — звук
                   <br />
                   <b className={key}>Esc</b> — выйти в главное меню
@@ -592,7 +663,7 @@ export default function App() {
               style={{ transform: 'translateX(-50%)' }}
             >
               <span className="rounded-lg bg-[#2b2090] px-2.5 py-0.5 text-base text-white">{pad ? L.x : 'E'}</span>
-              {prompt.kind === 'use' ? `💻 ${prompt.text}` : `Поговорить: ${prompt.text}`}
+              {prompt.kind === 'use' ? `${prompt.icon === 'portal' ? '🌀' : '💻'} ${prompt.text}` : `Поговорить: ${prompt.text}`}
             </button>
           )}
           {prompt && !dialog && touch && (
@@ -600,7 +671,7 @@ export default function App() {
               className="anim-pop pointer-events-none absolute left-1/2 z-10 -translate-x-1/2 rounded-full border-4 border-[#1d1458] bg-white px-4 py-1 text-sm text-[#2b2090] shadow-xl"
               style={{ transform: 'translateX(-50%)', bottom: 'max(14px, calc(env(safe-area-inset-bottom) + 10px))' }}
             >
-              {prompt.kind === 'use' ? '💻' : '💬'} {prompt.text}
+              {prompt.kind === 'use' ? (prompt.icon === 'portal' ? '🌀' : '💻') : '💬'} {prompt.text}
             </div>
           )}
 

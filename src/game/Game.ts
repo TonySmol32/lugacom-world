@@ -3,7 +3,7 @@ import { createRaccoon, animateRaccoon, type RaccoonRig } from './raccoon'
 import { createAnimal, type AnimalRig } from './animals'
 import { CHECKPOINTS, FINISH_S, GOAL, HOUSE_DOOR, buildWorld, pathYaw, toWorld, type Collider, type CrateHit, type LevelId, type World } from './level'
 import { buildFair } from './fair'
-import { COMPUTER_TOAST, INTRO_LINES, NPCS, type Line, type NpcDef } from './dialogs'
+import { COMPUTER_TOAST, INTRO_LINES, NPCS, owlLines, type Line, type NpcDef, type OwlTag } from './dialogs'
 import { Particles } from './particles'
 import { GameAudio } from './audio'
 import { clamp, lerp, lerpAngle, makeTextSprite } from './materials'
@@ -38,12 +38,23 @@ export interface ProgressState {
 export interface PromptState {
   text: string
   kind: 'talk' | 'use'
+  icon?: 'computer' | 'portal'
+}
+
+/** Квест Филина для плашки на экране */
+export interface QuestState {
+  stage: 0 | 1 | 2
+  keys: [boolean, boolean, boolean]
+  title: string
+  hint: string
 }
 
 export interface GameCallbacks {
   onDialog: (s: DialogState | null) => void
   onPrompt: (p: PromptState | null) => void
   onProgress: (p: ProgressState) => void
+  /** состояние квеста (null — на этом уровне квеста нет) */
+  onQuest?: (q: QuestState | null) => void
   onToast: (msg: string, ms?: number) => void
   /** затемнение экрана при переходах между уровнями */
   onFade: (alpha: number, ms: number) => void
@@ -123,6 +134,8 @@ interface DialogRun {
   idx: number
   chars: number
   acc: number
+  /** что случится по окончании разговора (квест Филина) */
+  tag?: OwlTag
 }
 
 const STEP = 0.4
@@ -208,6 +221,19 @@ export class Game {
   private digitize = 0
   private tpT = 0
   private snapCam = false
+
+  // спринт
+  private sprintTouch = false
+  private sprintPad = false
+  private sprintK = 0
+  private baseFov = 58
+
+  // камера разговора: «двойной план» — оба собеседника в кадре
+  private dlgK = 0
+  private dlgNpc: NpcRuntime | null = null
+  private dlgSide = 1
+  private lastQuestKey = ''
+  private fadePts: THREE.Vector3[] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()]
 
   // ввод
   private keys = new Set<string>()
@@ -351,6 +377,7 @@ export class Game {
     const f = this.world.fog
     this.scene.fog = new THREE.Fog(f.color, f.near, f.far)
     this.world.onEnter()
+    this.syncQuest()
   }
 
   private resetCamera() {
@@ -425,7 +452,7 @@ export class Game {
     this.introTurn = Math.hypot(this.pos.x - sp.x, this.pos.z - sp.z) < 2 ? 1.1 : 0
     if (this.level === 'fair') {
       this.cb.onLevelTitle(this.world.name, 'Площадь праздника')
-      this.cb.onToast('Собирай пакеты данных и разбивай ящики. Лавки пока закрыты — ярмарка ещё не началась!', 5200)
+      this.cb.onToast('Ярмарка ещё не началась. Собирай пакеты данных, а загляни к Филину — его домик на холме на севере!', 5200)
     } else {
       this.cb.onToast(`Беги вперёд по лесу к компьютеру! ${this.jumpHint()}`, 4200)
     }
@@ -890,6 +917,7 @@ export class Game {
     this.padMove.x = 0
     this.padMove.y = 0
     if (!f.connected) {
+      this.sprintPad = false
       if (this.padJump) {
         this.padJump = false
         this.setJump(false)
@@ -924,6 +952,7 @@ export class Game {
     }
     this.padMove.x = f.mx
     this.padMove.y = f.my
+    this.sprintPad = f.sprintHeld
     if (f.jumpHeld !== this.padJump) {
       this.padJump = f.jumpHeld
       this.setJump(f.jumpHeld)
@@ -947,7 +976,13 @@ export class Game {
   pound() {
     this.poundQueued = true
   }
+  /** спринт с экранной кнопки */
+  setSprint(on: boolean) {
+    this.sprintTouch = on
+  }
   rotateCamera(dx: number, dy: number) {
+    // во время разговора камера сама ставит кадр на двоих
+    if (this.dialog?.npc && this.world.freeCam) return
     const k = this.settings.camSens
     this.addCamOff(-dx * k)
     this.camPitch = clamp(this.camPitch + dy * k, -0.05, 1.25)
@@ -1000,7 +1035,8 @@ export class Game {
     const aspect = w / h
     this.camera.aspect = aspect
     // на узких (портретных) экранах расширяем угол обзора, чтобы всё помещалось
-    this.camera.fov = aspect >= 1.3 ? 58 : clamp(58 + (1.3 - aspect) * 34, 58, 82)
+    this.baseFov = aspect >= 1.3 ? 58 : clamp(58 + (1.3 - aspect) * 34, 58, 82)
+    this.camera.fov = this.baseFov + 6 * this.sprintK
     this.camera.updateProjectionMatrix()
     this.viewShiftApplied = NaN
     this.applyView()
@@ -1055,7 +1091,7 @@ export class Game {
     this.keys.add(e.code)
     if (e.code === 'Space') this.setJump(true)
     if (e.code === 'KeyE' || e.code === 'Enter' || e.code === 'KeyF') this.interactQueued = true
-    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyX') this.poundQueued = true
+    if (e.code === 'KeyX' || e.code === 'KeyC') this.poundQueued = true
   }
   private onKeyUp = (e: KeyboardEvent) => {
     this.keys.delete(e.code)
@@ -1117,7 +1153,7 @@ export class Game {
         x = def.walk.cx + def.walk.rx * Math.cos(def.walk.ph)
         z = def.walk.cz + def.walk.rz * Math.sin(def.walk.ph)
       }
-      const gy = world.terrain(x, z)
+      const gy = def.y ?? world.terrain(x, z)
       rig.root.position.set(x, gy, z)
       rig.root.rotation.y = def.face
       group.add(rig.root)
@@ -1199,7 +1235,7 @@ export class Game {
     const t = this.time
     const play = this.mode === 'play'
     let nearest: NpcRuntime | null = null
-    let nd = 3.6
+    let nd = 99
     const chatters: { n: NpcRuntime; d: number }[] = []
     const k10 = 1 - Math.exp(-10 * dt)
     for (const n of this.npcs) {
@@ -1227,7 +1263,7 @@ export class Game {
       const dx = this.pos.x - n.pos.x
       const dz = this.pos.z - n.pos.z
       const d = Math.hypot(dx, dz)
-      if (Math.abs(this.pos.y - n.pos.y) < 3 && d < nd && play && !this.teleporting && !this.cut) {
+      if (Math.abs(this.pos.y - n.pos.y) < 3 && d < (def.range ?? 3.6) && d < nd && play && !this.teleporting && !this.cut) {
         nearest = n
         nd = d
       }
@@ -1288,7 +1324,8 @@ export class Game {
       const topY = n.pos.y + hy + rig.height
       n.plate.position.set(n.pos.x, topY + 0.35, n.pos.z)
       const pm = n.plate.material as THREE.SpriteMaterial
-      pm.opacity = clamp((16 - d) / 4, 0, 1)
+      // табличка тает, когда камера вплотную (иначе она закрывает пол-экрана)
+      pm.opacity = clamp((16 - d) / 4, 0, 1) * clamp((n.plate.position.distanceTo(this.camera.position) - 2) / 3, 0, 1)
       n.plate.visible = pm.opacity > 0.02 && play
       // реплика-пузырь над зайчиком-учителем
       if (def.id === 'rabbit') {
@@ -1351,7 +1388,20 @@ export class Game {
   }
 
   private startDialog(n: NpcRuntime) {
-    this.dialog = { npc: n, lines: n.def.lines, idx: 0, chars: 0, acc: 0 }
+    let lines = n.def.lines
+    let tag: OwlTag | undefined
+    if (n.def.id === 'owl-boss') {
+      const o = owlLines(this.save.quest, this.save.keys)
+      lines = o.lines
+      tag = o.tag
+    }
+    // камера встанет сбоку — с той стороны линии «герой — собеседник», где она уже стоит
+    const dx = n.pos.x - this.pos.x
+    const dz = n.pos.z - this.pos.z
+    const dl = Math.hypot(dx, dz) || 1
+    const side = (Math.sin(this.camYaw) * (-dz / dl) + Math.cos(this.camYaw) * (dx / dl)) >= 0 ? 1 : -1
+    this.dlgSide = side
+    this.dialog = { npc: n, lines, idx: 0, chars: 0, acc: 0, tag }
     this.audio.talkStart()
     this.haptics.talk()
     this.cb.onPrompt(null)
@@ -1383,9 +1433,11 @@ export class Game {
 
   private endDialog() {
     const n = this.dialog!.npc
+    const tag = this.dialog!.tag
     this.dialog = null
     this.cb.onDialog(null)
     this.audio.star()
+    if (tag) this.onOwlTalkEnd(tag)
     if (n) {
       n.talked = true
       this.particles.burst(n.pos.x, n.pos.y + n.rig.height + 0.6, n.pos.z, 22, 4, [0xffe14a, 0xfff6a0, 0xffffff, 0xff9ad2], 0.2, 1.0, 4, -6)
@@ -1547,9 +1599,12 @@ export class Game {
     const cy = Math.cos(this.camYaw)
     let wx = -sy * iz + cy * ix
     let wz = -cy * iz - sy * ix
-    const maxSp = 8.4
     const hasIn = Math.hypot(wx, wz) > 0.05
-    const acc = (this.grounded ? (hasIn ? 52 : 40) : hasIn ? 24 : 3) * dt
+    // спринт: Shift (удерживать) / кнопка на экране / RT и L3 на геймпаде
+    const sprinting = canControl && hasIn && !this.pounding && (k.has('ShiftLeft') || k.has('ShiftRight') || this.sprintTouch || this.sprintPad)
+    this.sprintK += ((sprinting ? 1 : 0) - this.sprintK) * (1 - Math.exp(-7 * dt))
+    const maxSp = 8.4 * (1 + 0.62 * this.sprintK)
+    const acc = (this.grounded ? (hasIn ? 52 : 40) : hasIn ? 24 : 3) * dt * (1 + 0.7 * this.sprintK)
     if (this.pounding) {
       v.x = 0
       v.z = 0
@@ -1659,7 +1714,7 @@ export class Game {
     if (this.grounded && hs > 5.2) {
       this.dustT -= dt
       if (this.dustT <= 0) {
-        this.dustT = 0.13
+        this.dustT = 0.13 / (1 + this.sprintK)
         this.particles.emit(p.x - v.x * 0.05, p.y + 0.1, p.z - v.z * 0.05, (Math.random() - 0.5) * 0.8, 0.8, (Math.random() - 0.5) * 0.8, 0.4, 0.22, 0xf3ecd2, -1)
       }
     }
@@ -1719,14 +1774,109 @@ export class Game {
 
   // ---------------------------------------------------------------- ящики
   private onCratesBroken(hits: CrateHit[]) {
-    for (const h of hits) {
+    const real = hits.filter((h) => !h.locked)
+    if (!real.length) {
+      this.audio.bit()
+      this.cb.onToast('Этот ящик пока не открыть. Сначала поднимись к Филину — он расскажет про ключи!', 3800)
+      return
+    }
+    for (const h of real) {
       this.particles.burst(h.x, h.y + 0.5, h.z, 30, 5.5, [0xc28d54, 0x8a5a2c, 0xe0b070, 0x6b4423], 0.24, 0.95, 5.5, -16)
-      this.particles.burst(h.x, h.y + 0.7, h.z, 14, 4, [0x59e0ff, 0xffffff, 0x9fffd8], 0.15, 0.7, 4.5, -6)
+      this.particles.burst(h.x, h.y + 0.7, h.z, 14, 4, h.key ? [0xffd84a, 0xfff2a0, 0xffffff] : [0x59e0ff, 0xffffff, 0x9fffd8], 0.15, 0.7, 4.5, -6)
     }
     this.audio.crate()
     this.haptics.pound()
     this.shake = Math.max(this.shake, 0.6)
-    this.cb.onToast(`Ящик разбит! Из него посыпались пакеты данных: +${hits.reduce((s, h) => s + h.n, 0)} ◆ рядом`, 2200)
+    if (real.some((h) => h.key)) {
+      this.audio.star()
+      this.cb.onToast('Из ящика выпал золотой ключ! Подбери его 🗝️', 3200)
+    } else this.cb.onToast(`Ящик разбит! Из него посыпались пакеты данных: +${real.reduce((s, h) => s + h.n, 0)} ◆ рядом`, 2200)
+  }
+
+  // ---------------------------------------------------------------- квест Филина
+  /** передать миру этап квеста и собранные ключи, обновить плашку на экране */
+  private syncQuest() {
+    const q = this.world?.quest
+    if (!q) {
+      if (this.lastQuestKey !== 'none') {
+        this.lastQuestKey = 'none'
+        this.cb.onQuest?.(null)
+      }
+      return
+    }
+    q.sync(this.save.quest, this.save.keys)
+    this.emitQuest()
+  }
+
+  private emitQuest() {
+    const stage = this.save.quest
+    const m = this.save.keys
+    const keys: [boolean, boolean, boolean] = [!!(m & 1), !!(m & 2), !!(m & 4)]
+    const n = keys.filter(Boolean).length
+    let title: string
+    let hint: string
+    if (stage === 0) {
+      title = 'Загляни к Филину'
+      hint = 'Деревянная лестница за ярмаркой, на севере, ведёт к его домику'
+    } else if (stage === 1 && n < 3) {
+      title = `Найди 3 ключа: ${n}/3`
+      hint = 'Ищи золотые лучи света: башня, крыша, ящик'
+    } else if (stage === 1) {
+      title = 'Все ключи собраны!'
+      hint = 'Вернись к Филину — его домик на холме'
+    } else {
+      title = 'Портал открыт!'
+      hint = 'Заходи в портал рядом с домиком Филина'
+    }
+    const key = `${stage}|${m}`
+    if (key === this.lastQuestKey) return
+    this.lastQuestKey = key
+    this.cb.onQuest?.({ stage, keys, title, hint })
+  }
+
+  private onKeysCollected(ids: number[]) {
+    const q = this.world.quest!
+    for (const i of ids) {
+      this.save.keys |= 1 << i
+      const p = q.keyPos(i)
+      this.particles.burst(p.x, p.y, p.z, 28, 5, [0xffd84a, 0xfff2a0, 0xffffff], 0.22, 0.9, 4, -3)
+    }
+    writeSave(this.save)
+    this.audio.star()
+    this.haptics.checkpoint()
+    const n = [1, 2, 4].filter((b) => this.save.keys & b).length
+    this.syncQuest()
+    if (n >= 3) {
+      this.cb.onToast('Все три ключа у тебя! 🗝️🗝️🗝️ Скорее к Филину в домик на холме!', 5200)
+    } else this.cb.onToast(`Ключ найден! 🗝️ Собрано ${n} из 3`, 3000)
+  }
+
+  /** разговор с Филином закончился: двигаем квест дальше */
+  private onOwlTalkEnd(tag: OwlTag) {
+    if (tag === 'intro') {
+      this.save.quest = 1
+      writeSave(this.save)
+      this.syncQuest()
+      this.cb.onToast('Квест: найди три ключа на ярмарке! 🗝️', 4200)
+    } else if (tag === 'finish') {
+      this.save.quest = 2
+      writeSave(this.save)
+      this.syncQuest()
+      const pp = this.world.quest!.portalPos
+      this.particles.burst(pp.x, pp.y + 2.2, pp.z, 60, 7, [0x59e0ff, 0x9fffd8, 0xffffff, 0xb48cff], 0.22, 1.3, 5, -2)
+      this.audio.teleport()
+      this.haptics.finish()
+      this.cb.onToast('Портал открыт! Он светится рядом с домиком Филина ✨', 4800)
+    }
+  }
+
+  /** пока вместо следующего уровня — заглушка */
+  private enterPortal() {
+    const pp = this.world.quest!.portalPos
+    this.audio.teleport()
+    this.haptics.finish()
+    this.particles.burst(pp.x, pp.y + 2.2, pp.z, 40, 6, [0x59e0ff, 0x9fffd8, 0xffffff], 0.2, 1.1, 5, -2)
+    this.cb.onToast('За порталом — дом Филина, а в нём торт для всей ярмарки! 🎂 Уровень с тортом появится совсем скоро.', 5600)
   }
 
   // ---------------------------------------------------------------- телепорт
@@ -1765,7 +1915,7 @@ export class Game {
     }
     this.scheduled.push({
       t: this.time + 3.2,
-      fn: () => this.cb.onToast('Ярмарка ещё не началась: лавки закрыты. Собирай пакеты данных и разбивай ящики!', 5200),
+      fn: () => this.cb.onToast('Ярмарка ещё не началась. Загляни к Филину — его домик на холме за ярмаркой, на севере!', 5600),
     })
   }
 
@@ -1814,7 +1964,22 @@ export class Game {
       if (!free && this.camPointer === null && this.camIdle > (this.locked ? 2.6 : 1.2)) this.camOff *= Math.exp(-1.8 * dt)
       let target = this.camOff
       if (!free) target += pathYaw(clamp(-this.pos.z, -8, 240) + 4)
-      this.camYaw = lerpAngle(this.camYaw, target, 1 - Math.exp(-7 * dt))
+      let kYaw = 7
+      if (free && this.dlgNpc) {
+        // разговор: камера встаёт сбоку, чтобы в кадре были оба собеседника
+        const e = this.dlgK * this.dlgK * (3 - 2 * this.dlgK)
+        target = lerpAngle(target, this.dialogShot(this.dlgNpc.pos).yaw, e)
+        kYaw = 5
+      }
+      this.camYaw = lerpAngle(this.camYaw, target, 1 - Math.exp(-kYaw * dt))
+    }
+    // «вес» камеры разговора плавно нарастает и спадает
+    const dn = this.dialog?.npc ?? null
+    if (dn) this.dlgNpc = dn
+    this.dlgK += ((dn ? 1 : 0) - this.dlgK) * (1 - Math.exp(-4 * dt))
+    if (!dn && this.dlgK < 0.01) {
+      this.dlgK = 0
+      this.dlgNpc = null
     }
 
     // физика (в 2 подшага при просадке FPS)
@@ -1853,6 +2018,11 @@ export class Game {
         this.haptics.bit()
         this._bitsDirty = true
       }
+      // ключи Филина
+      if (this.level === 'fair' && this.world.quest && !this.dialog) {
+        const ids = this.world.quest.collect(this.pos)
+        if (ids.length) this.onKeysCollected(ids)
+      }
       // чекпоинты (только в лесу)
       if (this.level === 'forest') {
         const s = -this.pos.z
@@ -1879,10 +2049,18 @@ export class Game {
       useComputer = Math.hypot(this.pos.x - cp.x, this.pos.z - cp.z) < 3.6
     }
 
+    // портал у домика Филина (когда пароль вспомнен)
+    let usePortal = false
+    if (this.mode === 'play' && !this.cut && this.level === 'fair' && this.save.quest >= 2 && !this.teleporting && !this.dialog && this.grounded && this.world.quest) {
+      const pp = this.world.quest.portalPos
+      usePortal = Math.hypot(this.pos.x - pp.x, this.pos.z - pp.z) < 3.1 && Math.abs(this.pos.y - pp.y) < 2
+    }
+
     // подсказка «нажми E»
     let prompt: PromptState | null = null
     if (this.mode === 'play' && !this.dialog && !this.teleporting && !this.cut) {
-      if (useComputer) prompt = { text: 'Включить компьютер', kind: 'use' }
+      if (useComputer) prompt = { text: 'Включить компьютер', kind: 'use', icon: 'computer' }
+      else if (usePortal) prompt = { text: 'Войти в портал', kind: 'use', icon: 'portal' }
       else if (nearest) prompt = { text: `${nearest.def.species} ${nearest.def.name}`, kind: 'talk' }
     }
     const pkey = prompt ? `${prompt.kind}:${prompt.text}` : ''
@@ -1898,6 +2076,7 @@ export class Game {
         if (this.dialog) this.advanceDialog()
         else if (this.interactQueued && this.grounded) {
           if (useComputer) this.startTeleport()
+          else if (usePortal) this.enterPortal()
           else if (nearest) this.startDialog(nearest)
         }
       }
@@ -1975,7 +2154,7 @@ export class Game {
     animateRaccoon(this.rig, {
       dt,
       t: this.time,
-      speed: ca ? ca.speed : clamp(hs / 8.4, 0, 1),
+      speed: ca ? ca.speed : clamp(hs / 8.4, 0, 1.4),
       grounded: ca ? ca.grounded : this.grounded,
       vy: ca ? ca.vy : this.vel.y,
       squash: this.squash,
@@ -1998,12 +2177,33 @@ export class Game {
   private updateCamera(dt: number) {
     if (this.cut) this.updateCutCamera(dt)
     else this.updateGameCamera(dt)
+    // при спринте угол обзора чуть шире — ощущение скорости
+    const fovT = this.baseFov + 6 * this.sprintK
+    if (Math.abs(this.camera.fov - fovT) > 0.04) {
+      this.camera.fov = fovT
+      this.camera.updateProjectionMatrix()
+    }
     // небо следует за камерой
     this.world.sky.position.copy(this.camera.position)
     // тень следует за игроком
     this.sun.position.set(this.pos.x + 32, this.pos.y + 52, this.pos.z + 24)
     this.sun.target.position.copy(this.pos)
     this.sun.target.updateMatrixWorld()
+  }
+
+  /** кадр разговора: камера сбоку от линии «герой — собеседник», оба в кадре */
+  private dialogShot(n: THREE.Vector3) {
+    const dx = n.x - this.pos.x
+    const dz = n.z - this.pos.z
+    const sep = Math.max(0.6, Math.hypot(dx, dz))
+    const vx = dx / sep
+    const vz = dz / sep
+    // перпендикуляр к линии разговора, чуть смещённый «за плечо» героя — лицо собеседника видно лучше
+    const px = -vz * this.dlgSide - vx * 0.28
+    const pz = vx * this.dlgSide - vz * 0.28
+    const tanH = Math.tan((this.camera.fov * Math.PI) / 360) * this.camera.aspect
+    const dist = clamp((sep / 2 + 1.5) / (0.7 * tanH), 6.6, 15)
+    return { yaw: Math.atan2(px, pz), dist, mx: (this.pos.x + n.x) / 2, mz: (this.pos.z + n.z) / 2, my: (this.pos.y + n.y) / 2 }
   }
 
   private updateGameCamera(dt: number) {
@@ -2022,8 +2222,17 @@ export class Game {
     }
     const target = new THREE.Vector3(this.pos.x, this.pos.y + 1.25, this.pos.z)
     let distT = this.camDistTarget
-    const pitchT = this.camPitch
-    if (this.dialog?.npc) {
+    let pitchT = this.camPitch
+    if (free && this.dlgNpc) {
+      // двойной план: фокус между собеседниками, дистанция и высота подобраны так, чтобы влезли оба
+      const e = this.dlgK * this.dlgK * (3 - 2 * this.dlgK)
+      const sh = this.dialogShot(this.dlgNpc.pos)
+      target.x = lerp(target.x, sh.mx, e)
+      target.z = lerp(target.z, sh.mz, e)
+      target.y = lerp(target.y, sh.my + 0.55, e)
+      distT = lerp(distT, sh.dist, e)
+      pitchT = lerp(pitchT, 0.26, e)
+    } else if (this.dialog?.npc) {
       const n = this.dialog.npc.pos
       target.x = (target.x + n.x) / 2
       target.z = (target.z + n.z) / 2
@@ -2042,28 +2251,43 @@ export class Game {
     const cp = Math.cos(pitch)
     const dir = new THREE.Vector3(Math.sin(this.camYaw) * cp, Math.sin(pitch), Math.cos(this.camYaw) * cp)
     const want = this.camFocus.clone().addScaledVector(dir, this.camDist)
-    // камера не уезжает внутрь зданий
-    const bl = this.world.camBlockers
-    if (bl.length) {
-      const N = 16
-      for (let i = 1; i <= N; i++) {
-        const u = i / N
-        const x = this.camFocus.x + (want.x - this.camFocus.x) * u
-        const y = this.camFocus.y + (want.y - this.camFocus.y) * u
-        const z = this.camFocus.z + (want.z - this.camFocus.z) * u
-        let hit = false
-        for (const b of bl) {
-          if (y < b.top && Math.hypot(x - b.x, z - b.z) < b.r) {
-            hit = true
+    if (!free) {
+      // в лесу камера не уезжает внутрь зданий
+      const bl = this.world.camBlockers
+      if (bl.length) {
+        const N = 16
+        for (let i = 1; i <= N; i++) {
+          const u = i / N
+          const x = this.camFocus.x + (want.x - this.camFocus.x) * u
+          const y = this.camFocus.y + (want.y - this.camFocus.y) * u
+          const z = this.camFocus.z + (want.z - this.camFocus.z) * u
+          let hit = false
+          for (const b of bl) {
+            if (y < b.top && Math.hypot(x - b.x, z - b.z) < b.r) {
+              hit = true
+              break
+            }
+          }
+          if (hit) {
+            const uu = Math.max(0.3, (i - 1.5) / N)
+            want.copy(this.camFocus).lerp(want, uu)
             break
           }
         }
-        if (hit) {
-          const uu = Math.max(0.3, (i - 1.5) / N)
-          want.copy(this.camFocus).lerp(want, uu)
-          break
-        }
       }
+    } else {
+      // на ярмарке камера НИКОГДА не «подъезжает» к герою из-за зданий и деревьев:
+      // всё, что загораживает обзор, становится прозрачным (см. OccluderFader).
+      // Подстраиваемся только под рельеф: если по пути луча вырастает холм, камера поднимается над ним.
+      let lift = 0
+      for (let i = 2; i <= 10; i++) {
+        const u = i / 10
+        const x = this.camFocus.x + (want.x - this.camFocus.x) * u
+        const z = this.camFocus.z + (want.z - this.camFocus.z) * u
+        const need = this.camFocus.y + (this.world.terrain(x, z) + 0.9 - this.camFocus.y) / u
+        lift = Math.max(lift, need - want.y)
+      }
+      if (lift > 0) want.y += Math.min(lift, 9)
     }
     const floor = Math.max(this.world.terrain(want.x, want.z), this.world.waterY + 0.4) + 0.8
     if (want.y < floor) want.y = floor
@@ -2077,5 +2301,21 @@ export class Game {
       cam.position.y += (Math.random() - 0.5) * this.shake * 0.6
     }
     cam.lookAt(this.camFocus)
+
+    // прозрачные преграды: герой (и собеседник) всегда должны быть видны
+    const fader = this.world.fader
+    if (fader) {
+      const pts = this.fadePts
+      pts[0].set(this.pos.x, this.pos.y + 0.5, this.pos.z)
+      pts[1].set(this.pos.x, this.pos.y + 1.55, this.pos.z)
+      const dnpc = this.dlgNpc
+      let n = 2
+      if (dnpc) {
+        pts[2].set(dnpc.pos.x, dnpc.pos.y + 0.6, dnpc.pos.z)
+        pts[3].set(dnpc.pos.x, dnpc.pos.y + dnpc.rig.height, dnpc.pos.z)
+        n = 4
+      }
+      fader.update(cam.position, n === 2 ? [pts[0], pts[1]] : pts, dt)
+    }
   }
 }

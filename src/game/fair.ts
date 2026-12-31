@@ -2,9 +2,16 @@ import * as THREE from 'three'
 import { box, clamp, mat, mesh, rng, smooth } from './materials'
 import { PacketField, glowTexture } from './packets'
 import { FONT, hash, woodSignTexture, type Collider, type CrateHit, type World } from './level'
+import { OccluderFader } from './camFade'
+import { buildQuest } from './fairQuest'
+import { awningTexture, candyTexture, css, keyCrateTexture, patternTexture } from './fairTex'
 import {
   ARCH_Z,
   CRATES,
+  DECK,
+  DECK_Y,
+  STAIRS,
+  STAIR_RISE,
   FAIR_R,
   FAIR_SPAWN,
   KIOSKS,
@@ -13,7 +20,9 @@ import {
   SHOPS,
   TREE_R,
   fairHeight,
+  fairWalkable,
   localToWorld,
+  nearQuest,
   polar,
   rad,
   type KioskDef,
@@ -168,30 +177,104 @@ function noticeTexture(lines: string[], w: number, h: number, bg: string, fg: st
 function buildKiosk(k: KioskDef): THREE.Group {
   const g = new THREE.Group()
   const WOOD = 0x7a4a2c
-  box(3.5, 0.14, 2.7, 0x9a6a44, 0, 0.07, 0, g)
-  box(3.2, 2.5, 0.12, 0xf4efe0, 0, 1.4, -1.2, g)
-  for (const sx of [-1, 1]) box(0.12, 2.5, 2.3, 0xf4efe0, sx * 1.6, 1.4, -0.05, g)
-  for (const sx of [-1, 1]) box(0.17, 2.75, 0.17, WOOD, sx * 1.65, 1.45, 1.15, g)
-  // прилавок
-  box(3.3, 0.95, 0.62, k.c1, 0, 0.62, 0.9, g)
-  box(3.5, 0.09, 0.84, 0xf2d9a0, 0, 1.12, 0.9, g)
-  // полосатый навес
-  for (let i = 0; i < 8; i++) {
-    const sl = box(0.44, 0.07, 3.3, i % 2 ? k.c2 : 0xffffff, -1.54 + i * 0.44, 3.0, 0.3, g)
-    sl.rotation.x = 0.2
-    box(0.44, 0.22, 0.06, i % 2 ? k.c2 : 0xffffff, -1.54 + i * 0.44, 2.58, 1.9, g)
+  const patMat = (rx: number, ry: number) => {
+    const t = patternTexture(k.pattern, k.c1, k.c2)
+    t.repeat.set(rx, ry)
+    return new THREE.MeshLambertMaterial({ map: t })
   }
-  // вывеска
-  box(2.7, 0.62, 0.1, 0x6b4423, 0, 3.78, -0.95, g)
-  const signMat = new THREE.MeshBasicMaterial({ map: woodSignTexture(k.sign, 512, 102, 70, '#ffe9a8') })
-  const sg = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 0.5), signMat)
-  sg.position.set(0, 3.78, -0.89)
+  const shade = (c: number, f: number) => new THREE.Color(c).multiplyScalar(f).getHex()
+  const solid = (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number) => {
+    const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m)
+    b.position.set(x, y, z)
+    b.castShadow = b.receiveShadow = true
+    g.add(b)
+    return b
+  }
+
+  // платформа с яркой каймой
+  box(3.6, 0.16, 2.8, 0x9a6a44, 0, 0.08, 0, g)
+  box(3.72, 0.1, 0.12, k.c1, 0, 0.13, 1.42, g, { plain: true })
+  for (const sx of [-1, 1]) box(0.12, 0.1, 2.8, k.c1, sx * 1.83, 0.13, 0, g, { plain: true })
+  // расписные стенки
+  solid(3.3, 2.5, 0.14, patMat(3, 2.5), 0, 1.41, -1.2)
+  for (const sx of [-1, 1]) solid(0.12, 2.5, 2.3, patMat(2.2, 2.5), sx * 1.6, 1.41, -0.05)
+  // верхний пояс стенок в цвет навеса
+  box(3.4, 0.14, 0.2, k.c1, 0, 2.62, -1.2, g, { plain: true })
+  for (const sx of [-1, 1]) box(0.2, 0.14, 2.4, k.c2, sx * 1.6, 2.62, -0.05, g, { plain: true })
+  // столбы-«леденцы»
+  const candy = candyTexture(k.c1, k.c2)
+  candy.repeat.set(1, 3)
+  const candyMat = new THREE.MeshLambertMaterial({ map: candy })
+  for (const sx of [-1, 1]) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 2.8, 10), candyMat)
+    post.position.set(sx * 1.7, 1.5, 1.38)
+    post.castShadow = true
+    g.add(post)
+    mesh(new THREE.SphereGeometry(0.17, 10, 8), 0xffd84a, sx * 1.7, 2.98, 1.38, g, { emissive: 0xffc400, ei: 0.45, plain: true })
+  }
+  // прилавок: цветной низ, расписная вставка, светлая столешница
+  box(3.3, 0.95, 0.62, k.c1, 0, 0.62, 0.9, g, { plain: true })
+  const front = new THREE.Mesh(new THREE.PlaneGeometry(2.9, 0.6), patMat(5, 1))
+  front.position.set(0, 0.6, 1.215)
+  g.add(front)
+  box(3.4, 0.12, 0.7, k.c2, 0, 0.18, 0.9, g, { plain: true })
+  box(3.5, 0.09, 0.84, 0xf6e6bd, 0, 1.12, 0.9, g)
+  box(3.52, 0.08, 0.1, k.c2, 0, 1.08, 1.33, g, { plain: true })
+
+  // бочкообразный полосатый навес
+  const R = 1.85
+  const L = 3.2
+  const archGeo = new THREE.CylinderGeometry(R, R, L, 28, 1, true, Math.PI / 2, Math.PI)
+  archGeo.rotateX(Math.PI / 2)
+  const aw = awningTexture(k.c1, k.c2)
+  aw.repeat.set(4, 1)
+  const awning = new THREE.Mesh(archGeo, new THREE.MeshLambertMaterial({ map: aw, side: THREE.DoubleSide }))
+  awning.scale.y = 0.5
+  awning.position.set(0, 2.72, 0.35)
+  awning.castShadow = awning.receiveShadow = true
+  g.add(awning)
+  // фестоны по переднему краю + огоньки
+  const zf = 0.35 + L / 2
+  const bulbCols = [0xfff2a0, 0xff7ab8, 0x9fffd8, 0xffffff]
+  for (let j = 0; j < 8; j++) {
+    const t0 = Math.PI / 2 + (Math.PI * j) / 8
+    const t1 = Math.PI / 2 + (Math.PI * (j + 1)) / 8
+    const tm = (t0 + t1) / 2
+    const x0 = R * Math.sin(t0)
+    const x1 = R * Math.sin(t1)
+    const rad = (Math.abs(x0 - x1) / 2) * 0.97
+    const sc = new THREE.Mesh(new THREE.CircleGeometry(rad, 12, Math.PI, Math.PI), new THREE.MeshLambertMaterial({ color: j % 2 ? k.c2 : k.c1, side: THREE.DoubleSide }))
+    const cx = R * Math.sin(tm)
+    const cy = 2.72 - 0.5 * R * Math.cos(tm)
+    sc.position.set(cx, cy - 0.03, zf)
+    g.add(sc)
+    mesh(new THREE.SphereGeometry(0.055, 6, 5), bulbCols[j % bulbCols.length], cx, cy - rad - 0.05, zf + 0.02, g, { emissive: bulbCols[j % bulbCols.length], ei: 1.2, plain: true }).castShadow = false
+  }
+  // флагшток с вымпелом на макушке
+  box(0.05, 1.15, 0.05, 0xf4efe0, 0, 4.15, 0.35, g, { plain: true })
+  mesh(new THREE.SphereGeometry(0.1, 8, 6), 0xffd84a, 0, 4.76, 0.35, g, { emissive: 0xffc400, ei: 0.6, plain: true })
+  const pennant = new THREE.Mesh(new THREE.CircleGeometry(0.34, 3), new THREE.MeshLambertMaterial({ color: k.c1, side: THREE.DoubleSide }))
+  pennant.rotation.set(0, Math.PI / 2, 0)
+  pennant.position.set(0, 4.5, 0.35)
+  g.add(pennant)
+  const pennant2 = new THREE.Mesh(new THREE.CircleGeometry(0.22, 3), new THREE.MeshLambertMaterial({ color: k.c2, side: THREE.DoubleSide }))
+  pennant2.rotation.set(0, Math.PI / 2, 0)
+  pennant2.position.set(0, 4.22, 0.35)
+  g.add(pennant2)
+  // вывеска на яркой доске
+  for (const sx of [-1, 1]) box(0.1, 1.6, 0.1, WOOD, sx * 1.2, 3.25, -1.0, g)
+  box(2.95, 0.8, 0.1, k.c2, 0, 4.18, -1.0, g, { plain: true })
+  const signMat = new THREE.MeshBasicMaterial({ map: woodSignTexture(k.sign, 512, 102, 70, '#ffe9a8', css(shade(k.c1, 0.62))) })
+  const sg = new THREE.Mesh(new THREE.PlaneGeometry(2.7, 0.55), signMat)
+  sg.position.set(0, 4.18, -0.94)
   g.add(sg)
   // та же надпись с обратной стороны — киоски стоят лицом к центру, а с внешней стороны кольца тоже ходят
-  const sgBack = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 0.5), signMat)
-  sgBack.position.set(0, 3.78, -1.01)
+  const sgBack = new THREE.Mesh(new THREE.PlaneGeometry(2.7, 0.55), signMat)
+  sgBack.position.set(0, 4.18, -1.06)
   sgBack.rotation.y = Math.PI
   g.add(sgBack)
+  for (const sx of [-1, 1]) mesh(new THREE.SphereGeometry(0.09, 8, 6), 0xffd84a, sx * 1.55, 4.18, -0.94, g, { emissive: 0xffc400, ei: 0.7, plain: true }).castShadow = false
+
   // товары на прилавке
   k.goods.forEach((c, i) => {
     const x = -1.15 + i * 0.77
@@ -200,7 +283,7 @@ function buildKiosk(k: KioskDef): THREE.Group {
   })
   // табличка «скоро»
   const note = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.4), new THREE.MeshBasicMaterial({ map: woodSignTexture('СКОРО!', 320, 120, 62, '#ffffff', '#b3262e') }))
-  note.position.set(0, 0.7, 1.22)
+  note.position.set(0, 0.62, 1.225)
   g.add(note)
   return g
 }
@@ -301,6 +384,8 @@ export function buildFair(): World {
   const camBlockers: World['camBlockers'] = []
   const updaters: Upd[] = []
   const rand = rng(2024)
+  /** прозрачные преграды: здания и деревья между камерой и героем */
+  const fader = new OccluderFader()
 
   const addCyl = (x: number, z: number, r: number) => colliders.push({ type: 'cyl', x, z, r, top: 1000, solid: true })
 
@@ -480,7 +565,6 @@ export function buildFair(): World {
       arcs.forEach((m, i) => ((m.material as THREE.MeshBasicMaterial).opacity = 0.35 + 0.65 * Math.max(0, Math.sin(t * 4 - i * 0.9)) ** 2))
     })
     addCyl(0, 0, 0.5)
-    camBlockers.push({ x: 0, z: 0, r: 0.7, top: 11 })
   }
 
   // ---------------- киоски ----------------
@@ -490,7 +574,7 @@ export function buildFair(): World {
     g.rotation.y = k.rot
     group.add(g)
     colliders.push({ type: 'box', x: k.x, z: k.z, hw: 1.85, hd: 1.45, rot: k.rot, top: 1000, solid: true })
-    camBlockers.push({ x: k.x, z: k.z, r: 2.4, top: 4.2 })
+    fader.add(g, { kind: 'box', x: k.x, z: k.z, hw: 1.9, hd: 1.5, rot: k.rot, bottom: 0, top: 5.0 })
   }
 
   // ---------------- магазины ----------------
@@ -500,7 +584,7 @@ export function buildFair(): World {
     g.rotation.y = s.rot
     group.add(g)
     colliders.push({ type: 'box', x: s.x, z: s.z, hw: W / 2 + 0.35, hd: D / 2 + 0.35, rot: s.rot, top: 1000, solid: true })
-    camBlockers.push({ x: s.x, z: s.z, r: 6, top: 10 })
+    fader.add(g, { kind: 'box', x: s.x, z: s.z, hw: W / 2 + 0.6, hd: D / 2 + 0.5, rot: s.rot, bottom: 0, top: 8.3 })
     if (s.id === 'exchange') {
       // вращающийся пакет данных над обменником
       const cube = new THREE.Group()
@@ -538,10 +622,13 @@ export function buildFair(): World {
   for (let k = 0; k < 8; k++) {
     const ang = 22.5 + k * 45
     const p = polar(ang, LAMP_R)
-    box(0.18, 7.2, 0.18, 0x2f2a55, p.x, 3.6, p.z, group)
-    box(0.6, 0.12, 0.6, 0x2f2a55, p.x, 7.3, p.z, group)
-    box(0.46, 0.5, 0.46, 0xfff0a0, p.x, 7.6, p.z, group, { emissive: 0xffe070, ei: 1.1, plain: true })
-    box(0.7, 0.1, 0.7, 0x2f2a55, p.x, 7.95, p.z, group)
+    const lampG = new THREE.Group()
+    group.add(lampG)
+    box(0.18, 7.2, 0.18, 0x2f2a55, p.x, 3.6, p.z, lampG)
+    box(0.6, 0.12, 0.6, 0x2f2a55, p.x, 7.3, p.z, lampG)
+    box(0.46, 0.5, 0.46, 0xfff0a0, p.x, 7.6, p.z, lampG, { emissive: 0xffe070, ei: 1.1, plain: true })
+    box(0.7, 0.1, 0.7, 0x2f2a55, p.x, 7.95, p.z, lampG)
+    fader.add(lampG, { kind: 'cyl', x: p.x, z: p.z, r: 0.2, bottom: 0, top: 8.1 }, 0.25)
     addCyl(p.x, p.z, 0.25)
     lampTops.push(new THREE.Vector3(p.x, 7.9, p.z))
     // гирлянда от столба к киоску
@@ -569,26 +656,28 @@ export function buildFair(): World {
 
   // ---------------- арка у входа ----------------
   {
+    const archG = new THREE.Group()
+    group.add(archG)
     for (const sx of [-1, 1]) {
-      box(0.6, 6.4, 0.6, 0x7a4a2c, sx * 5.4, 3.2, ARCH_Z, group)
-      box(0.9, 0.3, 0.9, 0xffd84a, sx * 5.4, 6.5, ARCH_Z, group, { emissive: 0xffc400, ei: 0.4 })
+      box(0.6, 6.4, 0.6, 0x7a4a2c, sx * 5.4, 3.2, ARCH_Z, archG)
+      box(0.9, 0.3, 0.9, 0xffd84a, sx * 5.4, 6.5, ARCH_Z, archG, { emissive: 0xffc400, ei: 0.4 })
       addCyl(sx * 5.4, ARCH_Z, 0.45)
-      camBlockers.push({ x: sx * 5.4, z: ARCH_Z, r: 0.7, top: 7 })
     }
-    box(11.6, 0.5, 0.5, 0x7a4a2c, 0, 6.2, ARCH_Z, group)
+    box(11.6, 0.5, 0.5, 0x7a4a2c, 0, 6.2, ARCH_Z, archG)
     const bannerF = new THREE.Mesh(
       new THREE.PlaneGeometry(9.6, 2.5),
       new THREE.MeshBasicMaterial({ map: noticeTexture(['ЯРМАРКА ИНТЕРНЕТ', 'Добро пожаловать на праздник!'], 960, 250, '#1d3fd6', '#ffffff', '#ffd84a') }),
     )
     bannerF.position.set(0, 4.75, ARCH_Z + 0.3)
-    group.add(bannerF)
+    archG.add(bannerF)
     const bannerB = new THREE.Mesh(
       new THREE.PlaneGeometry(9.6, 2.5),
       new THREE.MeshBasicMaterial({ map: noticeTexture(['ДО ВСТРЕЧИ!', 'Возвращайся на ярмарку'], 960, 250, '#19b894', '#ffffff', '#ffd84a') }),
     )
     bannerB.position.set(0, 4.75, ARCH_Z - 0.3)
     bannerB.rotation.y = Math.PI
-    group.add(bannerB)
+    archG.add(bannerB)
+    fader.add(archG, { kind: 'box', x: 0, z: ARCH_Z, hw: 6.1, hd: 0.55, bottom: 0, top: 7.2 })
   }
 
   // ---------------- площадка прибытия ----------------
@@ -635,6 +724,7 @@ export function buildFair(): World {
     pl.position.set(0, 2.2, 0.085)
     g.add(pl)
     group.add(g)
+    fader.add(g, { kind: 'box', x, z, hw: 1.8, hd: 0.3, rot: rotY, bottom: 0, top: 3.1 }, 0.3)
     for (const sx of [-1, 1]) {
       const q = localToWorld(x, z, rotY, sx * 1.3, -0.2)
       addCyl(q.x, q.z, 0.24)
@@ -642,6 +732,10 @@ export function buildFair(): World {
   }
   notice(['ЯЩИКИ С ДАННЫМИ', 'Прыгни и ударь сверху!'], -7.6, 30.4, 0.15, '#7a3d10', '#ffd84a')
   notice(['ОБЪЯВЛЕНИЕ', 'Ярмарка скоро откроется!'], 7.2, 31.2, -0.15)
+
+  // ---------------- квест Филина: домик, лестница, ключи ----------------
+  const quest = buildQuest({ group, colliders, updaters, fader })
+  let questStage = 0
 
   // ---------------- ящики ----------------
   interface CrateRec {
@@ -654,13 +748,15 @@ export function buildFair(): World {
     alive: boolean
     loot: number
     above: number
+    key: boolean
   }
   const crates: CrateRec[] = []
   {
     const cm = new THREE.MeshLambertMaterial({ map: crateTexture() })
+    const ckm = new THREE.MeshLambertMaterial({ map: keyCrateTexture(), emissive: 0x3a2a00, emissiveIntensity: 0.35 })
     const cg = new THREE.BoxGeometry(1.3, 1.3, 1.3)
-    const addCrate = (x: number, z: number, base: number, rot: number, loot: number) => {
-      const m = new THREE.Mesh(cg, cm)
+    const addCrate = (x: number, z: number, base: number, rot: number, loot: number, key = false) => {
+      const m = new THREE.Mesh(cg, key ? ckm : cm)
       m.position.set(x, base + 0.65, z)
       m.rotation.y = rot
       m.castShadow = m.receiveShadow = true
@@ -668,13 +764,13 @@ export function buildFair(): World {
       const idx = crates.length
       const col: Collider = { type: 'box', x, z, hw: 0.68, hd: 0.68, rot, top: base + 1.3, bottom: base, solid: true, crate: idx }
       colliders.push(col)
-      crates.push({ idx, mesh: m, col, x, z, top: base + 1.3, alive: true, loot, above: -1 })
+      crates.push({ idx, mesh: m, col, x, z, top: base + 1.3, alive: true, loot, above: -1, key })
       return idx
     }
     for (const c of CRATES) {
       const lower = addCrate(c.x, c.z, 0, c.rot, 5)
       if (c.stack) {
-        const upper = addCrate(c.x, c.z, 1.3, c.rot + 0.2, 6)
+        const upper = addCrate(c.x, c.z, 1.3, c.rot + 0.2, c.key ? 0 : 6, !!c.key)
         crates[lower].above = upper
       }
     }
@@ -687,8 +783,13 @@ export function buildFair(): World {
     c.mesh.visible = false
     const i = colliders.indexOf(c.col)
     if (i >= 0) colliders.splice(i, 1)
-    packetsRef?.spawn(c.x, c.top - 0.5, c.z, c.loot)
-    out.push({ x: c.x, y: c.top - 0.65, z: c.z, n: c.loot })
+    if (c.key) {
+      quest.crateBroken(c.x, c.top, c.z)
+      out.push({ x: c.x, y: c.top - 0.65, z: c.z, n: 0, key: true })
+    } else {
+      packetsRef?.spawn(c.x, c.top - 0.5, c.z, c.loot)
+      out.push({ x: c.x, y: c.top - 0.65, z: c.z, n: c.loot })
+    }
     if (c.above >= 0) breakCrate(crates[c.above], out)
   }
   const smashCrates = (p: THREE.Vector3, hit: Collider | null): CrateHit[] => {
@@ -697,7 +798,13 @@ export function buildFair(): World {
     for (const c of crates) {
       if (!c.alive) continue
       const near = Math.hypot(p.x - c.x, p.z - c.z) < 1.5 && Math.abs(p.y - c.top) < 0.45
-      if (c === direct || near) breakCrate(c, out)
+      if (c !== direct && !near) continue
+      if (c.key && questStage < 1) {
+        // ящик с ключом откроется только после разговора с Филином
+        if (!out.some((h) => h.locked)) out.push({ x: c.x, y: c.top, z: c.z, n: 0, locked: true })
+        continue
+      }
+      breakCrate(c, out)
     }
     return out
   }
@@ -708,15 +815,29 @@ export function buildFair(): World {
       if (!colliders.includes(c.col)) colliders.push(c.col)
     }
   }
+  const syncQuest = (stage: number, mask: number) => {
+    questStage = stage
+    quest.sync(stage, mask)
+    // ключ из ящика уже подобран — ящик остаётся разбитым
+    const kc = crates.find((c) => c.key)
+    if (kc && (mask & 4) !== 0 && kc.alive) {
+      kc.alive = false
+      kc.mesh.visible = false
+      const i = colliders.indexOf(kc.col)
+      if (i >= 0) colliders.splice(i, 1)
+    }
+  }
 
   // ---------------- деревья ----------------
-  const treeSpots: { x: number; z: number; y: number; sc: number; col: number; lights: boolean }[] = []
+  const treeSpots: { x: number; z: number; y: number; sc: number; col: number; lights: boolean; fade: boolean }[] = []
   const canopyCols = [0x2fb36b, 0x39d27d, 0x1f9e8a, 0x3dbf5a, 0x7a52d6, 0xe05ab0, 0x28b8c8]
   const nearCrate = (x: number, z: number, m: number) => CRATES.some((c) => Math.hypot(c.x - x, c.z - z) < m)
   const addTree = (x: number, z: number, sc: number, collide: boolean, lights = false) => {
-    if (nearCrate(x, z, 3.2)) return
+    if (nearCrate(x, z, 3.2) || nearQuest(x, z, 1.2)) return
     const col = canopyCols[rand() < 0.62 ? Math.floor(rand() * 4) : 4 + Math.floor(rand() * 3)]
-    treeSpots.push({ x, z, y: fairHeight(x, z), sc, col, lights })
+    // деревья рядом с площадью и у домика Филина — отдельные объекты: они становятся прозрачными, когда загораживают героя
+    const fade = collide || Math.hypot(x, z) < 60 || Math.hypot(x - DECK.x, z - DECK.z) < 36
+    treeSpots.push({ x, z, y: fairHeight(x, z), sc, col, lights, fade })
     if (collide) addCyl(x, z, 0.6 * sc)
   }
   for (let k = 0; k < 8; k++) {
@@ -747,14 +868,20 @@ export function buildFair(): World {
     addTree(p.x, p.z, 1.3 + rand() * 1.1, false)
   }
   {
-    const n = treeSpots.length
+    const inst = treeSpots.filter((t) => !t.fade)
+    const fadeT = treeSpots.filter((t) => t.fade)
+    const n = inst.length
     const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.42, 0.7, 1, 7), mat(0x7a4a2c), n)
     const blobs = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), mat(0xffffff, { flat: true, emissive: 0x335544, ei: 0.35 }), n * 3)
     const o = new THREE.Object3D()
     const tc = new THREE.Color()
-    const lightPts: { x: number; y: number; z: number; c: number }[] = []
     const lightCols = [0xff5fa8, 0xffe14a, 0x59e0ff, 0x7dffb0, 0xffffff]
-    treeSpots.forEach((t, i) => {
+    const partsOf = (sc: number): [number, number, number, number, number][] => [
+      [0, 0.8 * sc, 0, 2.2 * sc, 1.8 * sc],
+      [0.4 * sc, 2.2 * sc, -0.2 * sc, 1.4 * sc, 1.2 * sc],
+      [-1.3 * sc, 0.5 * sc, 0.5 * sc, 1.3 * sc, 1.0 * sc],
+    ]
+    inst.forEach((t, i) => {
       const th = 2.8 * t.sc
       o.rotation.set(0, 0, 0)
       o.position.set(t.x, t.y + th / 2 - 0.3, t.z)
@@ -762,12 +889,7 @@ export function buildFair(): World {
       o.updateMatrix()
       trunks.setMatrixAt(i, o.matrix)
       const base = t.y + th + 0.2
-      const parts: [number, number, number, number, number][] = [
-        [0, 0.8 * t.sc, 0, 2.2 * t.sc, 1.8 * t.sc],
-        [0.4 * t.sc, 2.2 * t.sc, -0.2 * t.sc, 1.4 * t.sc, 1.2 * t.sc],
-        [-1.3 * t.sc, 0.5 * t.sc, 0.5 * t.sc, 1.3 * t.sc, 1.0 * t.sc],
-      ]
-      parts.forEach((p, k) => {
+      partsOf(t.sc).forEach((p, k) => {
         o.position.set(t.x + p[0], base + p[1], t.z + p[2])
         o.scale.set(p[3], p[4], p[3])
         o.rotation.set(0, rand() * 3, 0)
@@ -775,31 +897,45 @@ export function buildFair(): World {
         blobs.setMatrixAt(i * 3 + k, o.matrix)
         blobs.setColorAt(i * 3 + k, tc.setHex(t.col).offsetHSL(0, 0, (rand() - 0.5) * 0.06))
       })
+    })
+    trunks.castShadow = blobs.castShadow = true
+    group.add(trunks, blobs)
+
+    // «живые» деревья: каждое — своя группа, чтобы плавно становиться прозрачным
+    const trunkGeo = new THREE.CylinderGeometry(0.42, 0.7, 1, 7)
+    const blobGeo = new THREE.IcosahedronGeometry(1, 0)
+    const bulbGeo = new THREE.SphereGeometry(0.13, 6, 5)
+    const bulbMats = lightCols.map((c) => new THREE.MeshBasicMaterial({ color: c, toneMapped: false }))
+    for (const t of fadeT) {
+      const tg = new THREE.Group()
+      const th = 2.8 * t.sc
+      const trunk = new THREE.Mesh(trunkGeo, mat(0x7a4a2c))
+      trunk.position.set(t.x, t.y + th / 2 - 0.3, t.z)
+      trunk.scale.set(t.sc, th, t.sc)
+      trunk.castShadow = trunk.receiveShadow = true
+      tg.add(trunk)
+      const base = t.y + th + 0.2
+      partsOf(t.sc).forEach((p) => {
+        const col = tc.setHex(t.col).offsetHSL(0, 0, (rand() - 0.5) * 0.06).getHex()
+        const b = new THREE.Mesh(blobGeo, mat(col, { flat: true, emissive: 0x335544, ei: 0.35 }))
+        b.position.set(t.x + p[0], base + p[1], t.z + p[2])
+        b.scale.set(p[3], p[4], p[3])
+        b.rotation.y = rand() * 3
+        b.castShadow = true
+        tg.add(b)
+      })
       if (t.lights) {
         for (let k = 0; k < 16; k++) {
           const a = rand() * Math.PI * 2
           const e = 0.2 + rand() * 0.9
-          lightPts.push({
-            x: t.x + Math.cos(a) * 2.3 * t.sc * Math.cos(e),
-            y: base + 0.8 * t.sc + Math.sin(e) * 1.9 * t.sc,
-            z: t.z + Math.sin(a) * 2.3 * t.sc * Math.cos(e),
-            c: lightCols[k % lightCols.length],
-          })
+          const bulb = new THREE.Mesh(bulbGeo, bulbMats[k % bulbMats.length])
+          bulb.position.set(t.x + Math.cos(a) * 2.3 * t.sc * Math.cos(e), base + 0.8 * t.sc + Math.sin(e) * 1.9 * t.sc, t.z + Math.sin(a) * 2.3 * t.sc * Math.cos(e))
+          tg.add(bulb)
         }
       }
-    })
-    trunks.castShadow = blobs.castShadow = true
-    group.add(trunks, blobs)
-    const lights = new THREE.InstancedMesh(new THREE.SphereGeometry(0.13, 6, 5), new THREE.MeshBasicMaterial({ toneMapped: false }), lightPts.length)
-    lightPts.forEach((l, i) => {
-      o.position.set(l.x, l.y, l.z)
-      o.rotation.set(0, 0, 0)
-      o.scale.setScalar(1)
-      o.updateMatrix()
-      lights.setMatrixAt(i, o.matrix)
-      lights.setColorAt(i, tc.setHex(l.c))
-    })
-    group.add(lights)
+      group.add(tg)
+      fader.add(tg, { kind: 'cyl', x: t.x, z: t.z, r: 2.2 * t.sc, bottom: t.y - 0.4, top: t.y + 5.9 * t.sc + 0.4 }, 0.14)
+    }
   }
 
   // ---------------- забор, живая изгородь ----------------
@@ -809,50 +945,64 @@ export function buildFair(): World {
     const posts = new THREE.InstancedMesh(new THREE.BoxGeometry(0.22, 1.3, 0.22), mat(0xf4efe0), n)
     const rails = new THREE.InstancedMesh(new THREE.BoxGeometry(0.1, 0.13, 1), mat(0xf4efe0), n * 2)
     const o = new THREE.Object3D()
+    let np = 0
+    let nr = 0
     for (let i = 0; i < n; i++) {
       const a = (i / n) * Math.PI * 2
       const b = ((i + 1) / n) * Math.PI * 2
       const x = Math.sin(a) * R
       const z = -Math.cos(a) * R
       const y = fairHeight(x, z)
-      o.position.set(x, y + 0.6, z)
-      o.rotation.set(0, 0, 0)
-      o.scale.set(1, 1, 1)
-      o.updateMatrix()
-      posts.setMatrixAt(i, o.matrix)
+      // проём в заборе у тропы к домику Филина (север)
+      const gap = (px: number, pz: number) => pz < 0 && Math.abs(px) < 3.6
       const x2 = Math.sin(b) * R
       const z2 = -Math.cos(b) * R
+      if (!gap(x, z)) {
+        o.position.set(x, y + 0.6, z)
+        o.rotation.set(0, 0, 0)
+        o.scale.set(1, 1, 1)
+        o.updateMatrix()
+        posts.setMatrixAt(np++, o.matrix)
+      }
+      if (gap(x, z) || gap(x2, z2)) continue
       const len = Math.hypot(x2 - x, z2 - z)
-      ;[0.4, 0.9].forEach((yy, j) => {
+      ;[0.4, 0.9].forEach((yy) => {
         o.position.set((x + x2) / 2, y + yy, (z + z2) / 2)
         o.rotation.set(0, Math.atan2(x2 - x, z2 - z), 0)
         o.scale.set(1, 1, len)
         o.updateMatrix()
-        rails.setMatrixAt(i * 2 + j, o.matrix)
+        rails.setMatrixAt(nr++, o.matrix)
       })
     }
+    posts.count = np
+    rails.count = nr
     posts.castShadow = true
     rails.castShadow = true
     group.add(posts, rails)
 
+    // кусты изгороди — отдельные объекты: если камера за забором, они тоже становятся прозрачными
     const hn = 90
-    const hedge = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), mat(0xffffff, { flat: true }), hn)
-    const tc = new THREE.Color()
+    const hedgeGeo = new THREE.IcosahedronGeometry(1, 0)
+    const hedgeCols = [0x2fb36b, 0x39d27d, 0x3dbf5a, 0x1f9e8a]
     for (let i = 0; i < hn; i++) {
       const a = (i / hn) * Math.PI * 2
       const r = R + 1.3 + rand() * 0.7
       const x = Math.sin(a) * r
       const z = -Math.cos(a) * r
       const sc = 0.9 + rand() * 0.6
-      o.position.set(x, fairHeight(x, z) + sc * 0.45, z)
-      o.scale.set(sc * 1.6, sc, sc * 1.6)
-      o.rotation.set(0, rand() * 3, 0)
-      o.updateMatrix()
-      hedge.setMatrixAt(i, o.matrix)
-      hedge.setColorAt(i, tc.setHex([0x2fb36b, 0x39d27d, 0x3dbf5a, 0x1f9e8a][Math.floor(rand() * 4)]))
+      const col = hedgeCols[Math.floor(rand() * 4)]
+      const rotY = rand() * 3
+      // проём в изгороди — там проходит тропа к домику Филина
+      if (z < 0 && Math.abs(x) < 4.6) continue
+      const gy = fairHeight(x, z)
+      const m = new THREE.Mesh(hedgeGeo, mat(col, { flat: true }))
+      m.position.set(x, gy + sc * 0.45, z)
+      m.scale.set(sc * 1.6, sc, sc * 1.6)
+      m.rotation.y = rotY
+      m.castShadow = true
+      group.add(m)
+      fader.add(m, { kind: 'cyl', x, z, r: sc * 1.6, bottom: gy - 0.3, top: gy + sc * 1.5 }, 0.18)
     }
-    hedge.castShadow = true
-    group.add(hedge)
   }
 
   // ---------------- скамейки ----------------
@@ -921,6 +1071,7 @@ export function buildFair(): World {
       const a = rand() * 360
       const r = 35.8 + rand() * 9
       const p = polar(a, r)
+      if (nearQuest(p.x, p.z, -2)) continue
       if (colliders.some((c) => c.solid && (c.type === 'cyl' ? Math.hypot(p.x - c.x, p.z - c.z) < c.r! + 0.8 : Math.hypot(p.x - c.x, p.z - c.z) < 5.5))) continue
       const gy = fairHeight(p.x, p.z)
       o.rotation.set(0, 0, 0)
@@ -1031,6 +1182,9 @@ export function buildFair(): World {
   }
   // над ящиками
   for (const c of CRATES) if (c.stack) addPkt(c.x, c.z - 2.4, 1.2)
+  // вдоль лестницы к домику и на площадке — «хлебные крошки» к Филину
+  for (let i = 2; i <= STAIRS.n; i += 3) pts.push(new THREE.Vector3(0, i * STAIR_RISE + 1.1, STAIRS.z0 - (i - 0.5) * STAIRS.run))
+  for (const [px, pz] of [[-3.2, DECK.z + 3], [3.2, DECK.z + 3], [-5.8, DECK.z - 3], [5.8, DECK.z - 3]]) pts.push(new THREE.Vector3(px, DECK_Y + 1.1, pz))
   const packets = new PacketField(pts, 72, fairHeight)
   packetsRef = packets
   group.add(packets.group)
@@ -1040,12 +1194,16 @@ export function buildFair(): World {
     for (const u of updaters) u(t, dt, focus)
   }
   const clampPlayer = (p: THREE.Vector3, v: THREE.Vector3) => {
-    const r = Math.hypot(p.x, p.z)
-    if (r > FAIR_R) {
-      const nx = p.x / r
-      const nz = p.z / r
-      p.x = nx * FAIR_R
-      p.z = nz * FAIR_R
+    const w = fairWalkable(p.x, p.z)
+    if (!w.moved) return
+    const dx = p.x - w.x
+    const dz = p.z - w.z
+    const d = Math.hypot(dx, dz)
+    p.x = w.x
+    p.z = w.z
+    if (d > 1e-6) {
+      const nx = dx / d
+      const nz = dz / d
       const vn = v.x * nx + v.z * nz
       if (vn > 0) {
         v.x -= vn * nx
@@ -1077,9 +1235,13 @@ export function buildFair(): World {
     activateCheckpoint: () => {},
     resetCheckpoints: () => {},
     smashCrates,
+    fader,
+    quest: { ...quest, sync: syncQuest },
     onEnter: () => {
       packets.reset()
       resetCrates()
+      quest.reset()
+      fader.reset()
     },
   }
 }

@@ -8,11 +8,15 @@ export interface SaveData {
   packets: number
   /** обучающий уровень пройден → при следующих запусках игра начинается на Ярмарке (хаб) */
   tutorialDone: boolean
+  /** квест Филина: 0 — не начат, 1 — идёт сбор ключей, 2 — пароль вспомнен, портал открыт */
+  quest: 0 | 1 | 2
+  /** собранные ключи: бит 0 — башня, бит 1 — крыша, бит 2 — ящик */
+  keys: number
 }
 
 const KEY = 'lugacom-world-save'
 
-export const freshSave = (): SaveData => ({ v: 1, packets: 0, tutorialDone: false })
+export const freshSave = (): SaveData => ({ v: 1, packets: 0, tutorialDone: false, quest: 0, keys: 0 })
 
 export function loadSave(): SaveData {
   try {
@@ -23,6 +27,8 @@ export function loadSave(): SaveData {
       v: 1,
       packets: Math.max(0, Math.floor(Number(d.packets) || 0)),
       tutorialDone: !!d.tutorialDone,
+      quest: d.quest === 2 ? 2 : d.quest === 1 ? 1 : 0,
+      keys: Math.max(0, Math.min(7, Math.floor(Number(d.keys) || 0))),
     }
   } catch {
     return freshSave()

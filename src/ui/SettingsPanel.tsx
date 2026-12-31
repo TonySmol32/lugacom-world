@@ -96,6 +96,7 @@ function ControlsHelp({ mode, style }: { mode: InputMode; style: PadStyle }) {
     mode === 'gamepad'
       ? [
           [<span className={k}>Левый стик</span>, 'бег'],
+          [<span className={k}>{style === 'ps' ? 'R2 / L3' : 'RT / LS'}</span>, 'спринт (держи)'],
           [<span className={k}>{A}</span>, 'прыжок (два раза — сальто)'],
           [<span className={k}>{B}</span>, 'удар вниз в прыжке'],
           [<span className={k}>{X}</span>, 'говорить / включить'],
@@ -105,6 +106,7 @@ function ControlsHelp({ mode, style }: { mode: InputMode; style: PadStyle }) {
       : mode === 'touch'
         ? [
             [<span className={k}>Джойстик</span>, 'бег (слева)'],
+            [<span className={k}>СПРИНТ</span>, 'касание — вкл/выкл, удержание — бег'],
             [<span className={k}>ПРЫЖОК</span>, 'два раза подряд — сальто'],
             [<span className={k}>УДАР</span>, 'удар вниз в прыжке'],
             [<span className={k}>💬</span>, 'говорить / включить'],
@@ -112,8 +114,9 @@ function ControlsHelp({ mode, style }: { mode: InputMode; style: PadStyle }) {
           ]
         : [
             [<span className={k}>WASD</span>, 'бег'],
+            [<span className={k}>Shift</span>, 'спринт (держи)'],
             [<span className={k}>Пробел</span>, 'прыжок (два раза — сальто)'],
-            [<span className={k}>Shift</span>, 'удар вниз в прыжке'],
+            [<span className={k}>X · C</span>, 'удар вниз в прыжке'],
             [<span className={k}>E</span>, 'говорить / включить'],
             [<span className={k}>Мышь · Q R</span>, 'камера'],
             [<span className={k}>M · Esc</span>, 'звук · главное меню'],
