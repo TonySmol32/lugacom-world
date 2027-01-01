@@ -314,7 +314,7 @@ export const CRATES: CrateDef[] = [
 
 /** указатели-таблички: текст, x, z, поворот */
 export const NOTICES: { lines: string[]; x: number; z: number; rot: number; bg?: string; border?: string }[] = [
-  { lines: ['ЯЩИКИ С ДАННЫМИ', 'Прыгни и ударь сверху!'], x: -9, z: 37, rot: 0.15, bg: '#7a3d10', border: '#ffd84a' },
+  { lines: ['ЯЩИКИ С ДАННЫМИ', 'Просто ударь по ящику!'], x: -9, z: 37, rot: 0.15, bg: '#7a3d10', border: '#ffd84a' },
   { lines: ['ОБЪЯВЛЕНИЕ', 'Ярмарка скоро откроется!'], x: 9.4, z: 37.6, rot: -0.15 },
 ]
 

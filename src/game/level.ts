@@ -3,7 +3,7 @@ import { Q } from './quality'
 import { box, clamp, lerp, mat, mesh, rng, smooth } from './materials'
 import { taperGeo } from './pixel'
 import { terrainTiles } from './tiles'
-import { PacketField, glowTexture } from './packets'
+import { PacketField, glowTexture, thinPackets } from './packets'
 import type { OccluderFader } from './camFade'
 import type { QuestApi } from './fairQuest'
 import type { TrailApi } from './trail'
@@ -160,6 +160,8 @@ export interface World {
   resetCheckpoints: () => void
   /** ящики: разбить те, по которым ударили; возвращает места разбитых */
   smashCrates: (p: THREE.Vector3, hit: Collider | null) => CrateHit[]
+  /** обычный удар (вращение): разбивает ящики вокруг героя, не только с прыжка */
+  spinCrates?: (p: THREE.Vector3) => CrateHit[]
   /** вызывается при каждом входе в уровень: пакеты и ящики снова на местах */
   onEnter: () => void
   /** открыть / закрыть дверь домика (0..1) — для вступительной катсцены */
@@ -1371,7 +1373,7 @@ export function buildWorld(): World {
     const q = toWorld(GOAL.s, 0)
     bitPts.push(new THREE.Vector3(q.x + Math.cos(a) * 3.2, GOAL.top + 1.1, q.z + Math.sin(a) * 3.2))
   }
-  const packets = new PacketField(bitPts, 0, terrainHeight)
+  const packets = new PacketField(thinPackets(bitPts), 0, terrainHeight)
   group.add(packets.group)
   updaters.push((t, dt) => packets.update(t, dt))
 

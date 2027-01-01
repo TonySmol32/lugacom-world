@@ -237,6 +237,8 @@ export class Game {
   audio = new GameAudio()
   private last = performance.now()
   private time = 0
+  /** когда в последний раз показали «ящик не поддаётся» */
+  private lockedCrateAt = -99
   private raf = 0
   private disposed = false
 
@@ -1854,6 +1856,9 @@ export class Game {
         this.hitVirus(v, 1, 7)
       }
     }
+    // обычный удар разбивает и ящики вокруг героя (не только удар вниз с прыжка)
+    const crates = this.world.spinCrates?.(p)
+    if (crates && crates.length) this.onCratesBroken(crates)
   }
 
   /** приземление с ударом вниз: ударная волна по вирусам рядом */
@@ -2105,6 +2110,9 @@ export class Game {
   private onCratesBroken(hits: CrateHit[]) {
     const real = hits.filter((h) => !h.locked)
     if (!real.length) {
+      // вращение длится несколько кадров — не спамим подсказкой
+      if (this.time - this.lockedCrateAt < 4) return
+      this.lockedCrateAt = this.time
       this.audio.bit()
       this.cb.onToast('Этот ящик пока не поддаётся… Может, Филин на холме знает, в чём дело?', 3800)
       return
@@ -2119,7 +2127,12 @@ export class Game {
     if (real.some((h) => h.key)) {
       this.audio.star()
       this.cb.onToast('Из ящика выпал золотой ключ! Подбери его 🗝️', 3200)
-    } else this.cb.onToast(`Ящик разбит! Из него посыпались пакеты данных: +${real.reduce((s, h) => s + h.n, 0)} ◆ рядом`, 2200)
+    } else if (!this.save.crateHint) {
+      // уведомление «Ящик разбит!» — только в самый первый раз, дальше игрок и так знает
+      this.save.crateHint = true
+      writeSave(this.save)
+      this.cb.onToast(`Ящик разбит! Из него посыпались пакеты данных: +${real.reduce((s, h) => s + h.n, 0)} ◆ рядом`, 2600)
+    }
   }
 
   // ---------------------------------------------------------------- квест Филина
@@ -2438,6 +2451,8 @@ export class Game {
     }
     cam.lookAt(this.camFocus)
     this.camDist = cam.position.distanceTo(this.camFocus)
+    // в сюжетных сценах у дома Филина он тоже прозрачнеет, если камера за ним / внутри
+    if (this.level === 'trail') this.updateFader(dt)
   }
 
   private beginSeq(id: Seq['id'], phys: boolean, floorY: number, skip: () => void) {
@@ -3498,20 +3513,23 @@ export class Game {
     }
     cam.lookAt(this.camFocus)
 
-    // прозрачные преграды: герой (и собеседник) всегда должны быть видны
+    this.updateFader(dt)
+  }
+
+  /** прозрачные преграды: герой (и собеседник) всегда должны быть видны */
+  private updateFader(dt: number) {
     const fader = this.world.fader
-    if (fader) {
-      const pts = this.fadePts
-      pts[0].set(this.pos.x, this.pos.y + 0.5, this.pos.z)
-      pts[1].set(this.pos.x, this.pos.y + 1.55, this.pos.z)
-      const dnpc = this.dlgNpc
-      let n = 2
-      if (dnpc) {
-        pts[2].set(dnpc.pos.x, dnpc.pos.y + 0.6, dnpc.pos.z)
-        pts[3].set(dnpc.pos.x, dnpc.pos.y + dnpc.rig.height, dnpc.pos.z)
-        n = 4
-      }
-      fader.update(cam.position, n === 2 ? [pts[0], pts[1]] : pts, dt)
+    if (!fader) return
+    const pts = this.fadePts
+    pts[0].set(this.pos.x, this.pos.y + 0.5, this.pos.z)
+    pts[1].set(this.pos.x, this.pos.y + 1.55, this.pos.z)
+    const dnpc = this.dlgNpc
+    let n = 2
+    if (dnpc) {
+      pts[2].set(dnpc.pos.x, dnpc.pos.y + 0.6, dnpc.pos.z)
+      pts[3].set(dnpc.pos.x, dnpc.pos.y + dnpc.rig.height, dnpc.pos.z)
+      n = 4
     }
+    fader.update(this.camera.position, n === 2 ? [pts[0], pts[1]] : pts, dt)
   }
 }

@@ -60,6 +60,14 @@ function packetShellTexture() {
   return t
 }
 
+/**
+ * Пакетов на всех картах вдвое меньше: оставляем каждый второй из расставленных.
+ * Так они по-прежнему равномерно лежат по всему уровню (арки над брёвнами, «дорожки» к прыжкам и т. д.).
+ */
+export function thinPackets<T>(pts: T[]): T[] {
+  return pts.filter((_, i) => i % 2 === 0)
+}
+
 const enum S {
   Free,
   Flying,

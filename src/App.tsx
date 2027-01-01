@@ -765,7 +765,7 @@ export default function App() {
                   <b className={key}>Левый стик</b> — бег &nbsp;·&nbsp; <b className={key}>{padStyle === 'ps' ? 'R2' : 'RT'} / {padStyle === 'ps' ? 'L3' : 'LS'}</b> — спринт &nbsp;·&nbsp;{' '}
                   <b className={key}>{L.a}</b> — прыжок (жми подряд — двойной прыжок с сальто!)
                   <br />
-                  <b className={key}>{L.b}</b> — удар: на земле вращение, в прыжке — удар вниз (разбивает ящики!) &nbsp;·&nbsp; <b className={key}>{L.x}</b> — говорить / включить &nbsp;·&nbsp;{' '}
+                  <b className={key}>{L.b}</b> — удар: на земле вращение, в прыжке — удар вниз (оба разбивают ящики!) &nbsp;·&nbsp; <b className={key}>{L.x}</b> — говорить / включить &nbsp;·&nbsp;{' '}
                   <b className={key}>Правый стик</b> / <b className={key}>LB RB</b> — камера
                   <br />
                   <b className={key}>{L.start}</b> — выйти в главное меню
@@ -774,7 +774,7 @@ export default function App() {
                 <>
                   <b className={key}>WASD</b> / стрелки — бег &nbsp;·&nbsp; <b className={key}>Shift</b> — спринт (держи) &nbsp;·&nbsp; <b className={key}>Пробел</b> — прыжок (жми подряд — двойной прыжок с сальто!)
                   <br />
-                  <b className={key}>X</b> / <b className={key}>C</b> — удар: на земле вращение, в прыжке — удар вниз (разбивает ящики!) &nbsp;·&nbsp; <b className={key}>E</b> — говорить / включить &nbsp;·&nbsp;{' '}
+                  <b className={key}>X</b> / <b className={key}>C</b> — удар: на земле вращение, в прыжке — удар вниз (оба разбивают ящики!) &nbsp;·&nbsp; <b className={key}>E</b> — говорить / включить &nbsp;·&nbsp;{' '}
                   <b className={key}>Мышь</b> / <b className={key}>Q R</b> — камера (без нажатия) &nbsp;·&nbsp; <b className={key}>M</b> — звук
                   <br />
                   <b className={key}>Esc</b> — выйти в главное меню

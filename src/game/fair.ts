@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { box, clamp, mat, mesh, rng, smooth } from './materials'
-import { PacketField, glowTexture } from './packets'
+import { PacketField, glowTexture, thinPackets } from './packets'
 import { FONT, buildComputer, hash, woodSignTexture, type Collider, type CrateHit, type World } from './level'
 import { terrainTiles } from './tiles'
 import { OccluderFader } from './camFade'
@@ -965,9 +965,10 @@ export function buildFair(): World {
       return idx
     }
     for (const c of CRATES) {
-      const lower = addCrate(c.x, c.z, 0, c.rot, 5)
+      // из ящиков сыплется вдвое меньше пакетов (было 5 и 6)
+      const lower = addCrate(c.x, c.z, 0, c.rot, 3)
       if (c.stack) {
-        const upper = addCrate(c.x, c.z, 1.3, c.rot + 0.2, c.key ? 0 : 6, !!c.key)
+        const upper = addCrate(c.x, c.z, 1.3, c.rot + 0.2, c.key ? 0 : 3, !!c.key)
         crates[lower].above = upper
       }
     }
@@ -998,6 +999,27 @@ export function buildFair(): World {
       if (c !== direct && !near) continue
       if (c.key && questStage < 1) {
         // ящик с ключом откроется только после разговора с Филином
+        if (!out.some((h) => h.locked)) out.push({ x: c.x, y: c.top, z: c.z, n: 0, locked: true })
+        continue
+      }
+      breakCrate(c, out)
+    }
+    return out
+  }
+  /** ящик с ключом (или ящик под ним) пока нельзя разбить: квест ещё не начат */
+  const crateLocked = (c: (typeof crates)[number]): boolean => {
+    if (c.key && questStage < 1) return true
+    return c.above >= 0 && crates[c.above].alive && crateLocked(crates[c.above])
+  }
+  // обычный удар (вращение): ломает ящики вокруг героя. На котором стоишь — не трогаем.
+  const spinCrates = (p: THREE.Vector3): CrateHit[] => {
+    const out: CrateHit[] = []
+    for (const c of crates) {
+      if (!c.alive) continue
+      const base = c.top - 1.3
+      if (p.y > c.top - 0.2 || p.y + 1.7 < base) continue
+      if (Math.hypot(p.x - c.x, p.z - c.z) > 2.15) continue
+      if (crateLocked(c)) {
         if (!out.some((h) => h.locked)) out.push({ x: c.x, y: c.top, z: c.z, n: 0, locked: true })
         continue
       }
@@ -1379,7 +1401,7 @@ export function buildFair(): World {
   // вдоль лестницы к домику и на площадке — «хлебные крошки» к Филину
   for (let i = 2; i <= STAIRS.n; i += 3) pts.push(new THREE.Vector3(0, i * STAIR_RISE + 1.1, STAIRS.z0 - (i - 0.5) * STAIRS.run))
   for (const [px, pz] of [[-3.2, DECK.z + 3], [3.2, DECK.z + 3], [-5.8, DECK.z - 3], [5.8, DECK.z - 3]]) pts.push(new THREE.Vector3(px, DECK_Y + 1.1, pz))
-  const packets = new PacketField(pts, 72, fairHeight)
+  const packets = new PacketField(thinPackets(pts), 36, fairHeight)
   packetsRef = packets
   group.add(packets.group)
   updaters.push((t, dt) => packets.update(t, dt))
@@ -1429,6 +1451,7 @@ export function buildFair(): World {
     activateCheckpoint: () => {},
     resetCheckpoints: () => {},
     smashCrates,
+    spinCrates,
     fader,
     quest: { ...quest, sync: syncQuest },
     onEnter: () => {

@@ -2,9 +2,11 @@ import * as THREE from 'three'
 import { box, clamp, lerp, mat, mesh, rng, smooth } from './materials'
 import { taperGeo } from './pixel'
 import { terrainTiles } from './tiles'
-import { PacketField, glowTexture } from './packets'
+import { PacketField, glowTexture, thinPackets } from './packets'
 import { buildComputer, buildRouter, dataTexture, hash, MushroomSprings, spawnMushroom, woodSignTexture, canvasTexture, type Collider, type World } from './level'
 import { buildGiantVirus, type ArenaBounds } from './virus'
+import { OccluderFader } from './camFade'
+import { buildGladeDecor } from './trailDecor'
 
 // =====================================================================
 //  Сюжетный уровень «Тропа Филина»
@@ -356,6 +358,8 @@ export function buildTrail(): World {
   const rand = rng(4242)
   const W = (s: number, lat: number) => ({ x: lat, z: -s })
   let camFlip = false
+  // дом и деревья на опушке становятся прозрачными, когда оказываются между камерой и героем
+  const fader = new OccluderFader()
 
   group.add(buildTerrainMesh())
 
@@ -667,12 +671,7 @@ export function buildTrail(): World {
     mesh(new THREE.BoxGeometry(23.4, 0.05, len), 0x86f08a, 0, 0.01, 0, g, { flat: true })
     group.add(g)
     colliders.push({ type: 'box', x: p.x, z: p.z, hw: 9.5, hd: len / 2, top: GLADE_Y, solid: true })
-    // тропинка из плиток по центру
-    for (let s = GLADE_S0 + 2; s < HOUSE_S - 6; s += 2.4) {
-      const q = W(s, (Math.sin(s * 0.2) * 0.5))
-      const st = mesh(new THREE.CylinderGeometry(0.6, 0.66, 0.1, 7), 0xb8bdd6, q.x, GLADE_Y + 0.04, q.z, group, { flat: true })
-      st.castShadow = false
-    }
+    // тропинка из плиток, палисадник, деревья и прочие украшения — в trailDecor.ts
   }
 
   // ---------------- чекпоинты-роутеры ----------------
@@ -737,6 +736,9 @@ export function buildTrail(): World {
   const houseDoor = house.userData.door as THREE.Group
   const houseBox = { x: hp.x, z: hp.z, hw: 4.2, hd: 3.7 }
   colliders.push({ type: 'box', x: hp.x, z: hp.z, hw: 4.2, hd: 3.7, top: 1000, solid: true })
+  buildGladeDecor({ group, colliders, updaters, fader, rand, y: GLADE_Y, s0: GLADE_S0, house, hx: hp.x, hz: hp.z })
+  // дом — прозрачная преграда: если он между камерой и героем (или камера внутри), плавно «растворяется»
+  fader.add(house, { kind: 'box', x: hp.x, z: hp.z + 0.5, hw: 4.5, hd: 4.4, bottom: GLADE_Y, top: GLADE_Y + 12 }, 0.12)
   // тропинка к двери и указатель
   const doorFront = { x: hp.x, z: hp.z + 3.6 }
 
@@ -793,7 +795,7 @@ export function buildTrail(): World {
   })
   for (let i = 0; i < 3; i++) addBit(185.5 + i * 2.2, 0, 27.5 + (i === 1 ? 1 : 0))
   for (let s = GLADE_S0 + 4; s < HOUSE_S - 8; s += 4.2) addBit(s, Math.sin(s * 0.2) * 0.5, GLADE_Y + 1.1)
-  const packets = new PacketField(bits, 0, trailTerrain)
+  const packets = new PacketField(thinPackets(bits), 0, trailTerrain)
   group.add(packets.group)
   updaters.push((t, dt) => packets.update(t, dt))
 
@@ -920,7 +922,9 @@ export function buildTrail(): World {
     deathY: TRAIL_DEATH_Y,
     freeCam: false,
     fog: { color: 0xdbe2ff, near: 70, far: 330 },
-    camBlockers: [{ x: hp.x, z: hp.z, r: 5.4, top: GLADE_Y + 12 }],
+    // камера не «подъезжает» к герою из-за дома — дом сам становится прозрачным (см. fader)
+    camBlockers: [],
+    fader,
     spawnPoint: (i) => {
       const s = spawns[Math.min(i, spawns.length - 1)]
       return { x: s.x, z: s.z, facing: s.facing, y: s.y }
@@ -939,6 +943,7 @@ export function buildTrail(): World {
     onEnter: () => {
       packets.reset()
       routers.forEach((r) => r.setActive(false, nowT))
+      fader.reset()
     },
     camYawAt: () => (camFlip ? Math.PI : 0),
     tick,

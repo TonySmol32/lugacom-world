@@ -14,11 +14,13 @@ export interface SaveData {
   keys: number
   /** торт Филина у Лугакома (пройдена «Тропа Филина») */
   cake: boolean
+  /** уведомление «Ящик разбит!» уже показывали (показываем только в самый первый раз) */
+  crateHint: boolean
 }
 
 const KEY = 'lugacom-world-save'
 
-export const freshSave = (): SaveData => ({ v: 1, packets: 0, tutorialDone: false, quest: 0, keys: 0, cake: false })
+export const freshSave = (): SaveData => ({ v: 1, packets: 0, tutorialDone: false, quest: 0, keys: 0, cake: false, crateHint: false })
 
 export function loadSave(): SaveData {
   try {
@@ -32,6 +34,7 @@ export function loadSave(): SaveData {
       quest: d.quest === 2 ? 2 : d.quest === 1 ? 1 : 0,
       keys: Math.max(0, Math.min(7, Math.floor(Number(d.keys) || 0))),
       cake: !!d.cake,
+      crateHint: !!d.crateHint,
     }
   } catch {
     return freshSave()
