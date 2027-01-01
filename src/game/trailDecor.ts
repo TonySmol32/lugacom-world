@@ -69,7 +69,7 @@ export function buildGladeDecor(c: GladeCtx) {
     m.rotation.y = rand() * 3
     m.castShadow = false
     // цветочки по краям дорожки
-    if (i % 2 === 0) flowerPatch(lat + (i % 4 === 0 ? 1.4 : -1.4), -s, 0.7, 0.9, 3)
+    if (i % 6 === 0) flowerPatch(lat + (i % 12 === 0 ? 1.4 : -1.4), -s, 0.7, 0.9, 2)
   }
   const plazaZ = hz + 6.0
   mesh(new THREE.CylinderGeometry(3.3, 3.4, 0.07, 28), 0xd9d3ea, hx, Y + 0.035, plazaZ, group, { flat: true }).castShadow = false
@@ -187,12 +187,12 @@ export function buildGladeDecor(c: GladeCtx) {
     for (const sx of [-1, 1]) box(0.12, 0.22, d, 0x8a5a36, sx * (w / 2), 0.11, 0, g)
     box(w - 0.1, 0.16, d - 0.1, 0x4a2f1e, 0, 0.08, 0, g)
     group.add(g)
-    flowerPatch(cx, cz, w / 2 - 0.2, d / 2 - 0.12, Math.round(w * d * 9), Y + 0.08)
+    flowerPatch(cx, cz, w / 2 - 0.2, d / 2 - 0.12, Math.round(w * d * 5), Y + 0.08)
   }
   bed(hx - 4.6, fz - 0.95, 3.2, 1.0)
   bed(hx + 3.3, fz - 0.95, 1.6, 1.0)
-  flowerPatch(hx - 3.0, hz + 5.3, 0.9, 0.6, 5)
-  flowerPatch(hx + 2.7, hz + 5.6, 0.9, 0.6, 5)
+  flowerPatch(hx - 3.0, hz + 5.3, 0.9, 0.6, 2)
+  flowerPatch(hx + 2.7, hz + 5.6, 0.9, 0.6, 2)
 
   // ---------------------------------------------------------------- дом: ящики с цветами, плющ, флюгер
   for (const sx of [-1, 1]) {
@@ -313,7 +313,7 @@ export function buildGladeDecor(c: GladeCtx) {
       m.scale.set(sc * (0.8 + rand() * 0.3), sc * 0.75, sc * 0.85)
       m.rotation.y = rand() * 3
     }
-    for (let k = 0; k < 6; k++) {
+    for (let k = 0; k < 2; k++) {
       const a = rand() * Math.PI * 2
       const f = mesh(new THREE.OctahedronGeometry(0.1, 0), PINKS[Math.floor(rand() * PINKS.length)], x + Math.cos(a) * sc * 1.3, Y + sc * (0.6 + rand() * 0.5), z + Math.sin(a) * sc * 0.8, group, { plain: true })
       f.castShadow = false
@@ -346,7 +346,7 @@ export function buildGladeDecor(c: GladeCtx) {
       if (r < 0.5) bush(x, -s, 0.7 + rand() * 0.5)
       else if (r < 0.8) rock(x, -s, 0.5 + rand() * 0.6)
       else shroom(x + side * -0.3, -s, 1.2 + rand() * 0.8)
-      flowerPatch(x, -s + 1.2, 1.2, 1.0, 5)
+      if (rand() < 0.3) flowerPatch(x, -s + 1.2, 1.0, 0.9, 3)
     }
   }
 
@@ -419,7 +419,7 @@ export function buildGladeDecor(c: GladeCtx) {
     }
     group.add(tg)
     fader.add(tg, { kind: 'cyl', x: bx - 1, z: bz, r: 4.8, bottom: Y - 0.4, top: Y + 15 }, 0.12)
-    flowerPatch(bx + 2.2, bz + 2.2, 1.8, 1.4, 10)
+    flowerPatch(bx + 2.2, bz + 2.2, 1.8, 1.4, 4)
     shroom(bx + 1.6, bz + 1.6, 1.5)
     shroom(bx + 2.0, bz + 1.2, 1.0)
     rock(bx + 1.9, bz - 2.0, 0.8)

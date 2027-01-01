@@ -83,6 +83,8 @@ interface Item {
   bornAt: number
   dynamic: boolean
   hover: number
+  /** когда (время поля) пакет появился заново — для плавного «выпрыгивания» */
+  popAt: number
 }
 
 const BIT_COLS = [0x8ff0ff, 0x8fffc4]
@@ -102,6 +104,9 @@ export class PacketField {
   private baseCols: THREE.Color[]
   private t = 0
   private cursor = 0
+  /** через сколько секунд собранный «постоянный» пакет появляется снова (0 — никогда) */
+  respawnAfter = 0
+  private lastP = new THREE.Vector3(1e6, 0, 1e6)
   private o = new THREE.Object3D()
 
   constructor(
@@ -111,10 +116,10 @@ export class PacketField {
   ) {
     this.total = staticPts.length
     for (const p of staticPts) {
-      this.items.push({ pos: p.clone(), vel: new THREE.Vector3(), state: S.Free, takenAt: 0, bornAt: -99, dynamic: false, hover: p.y })
+      this.items.push({ pos: p.clone(), vel: new THREE.Vector3(), state: S.Free, takenAt: 0, bornAt: -99, dynamic: false, hover: p.y, popAt: -99 })
     }
     for (let i = 0; i < dynCap; i++) {
-      this.items.push({ pos: new THREE.Vector3(), vel: new THREE.Vector3(), state: S.Off, takenAt: 0, bornAt: 0, dynamic: true, hover: 0 })
+      this.items.push({ pos: new THREE.Vector3(), vel: new THREE.Vector3(), state: S.Off, takenAt: 0, bornAt: 0, dynamic: true, hover: 0, popAt: -99 })
     }
     const N = this.items.length
     this.core = new THREE.InstancedMesh(new THREE.BoxGeometry(0.44, 0.44, 0.44), new THREE.MeshBasicMaterial({ map: packetTexture(), toneMapped: false }), N)
@@ -175,6 +180,7 @@ export class PacketField {
 
   /** собрать пакеты рядом с игроком; возвращает их позиции */
   collect(p: THREE.Vector3): THREE.Vector3[] {
+    this.lastP.copy(p)
     const got: THREE.Vector3[] = []
     for (const it of this.items) {
       if (it.state === S.Off || it.state === S.Taken) continue
@@ -194,6 +200,7 @@ export class PacketField {
     for (const it of this.items) {
       if (it.dynamic) it.state = S.Off
       else it.state = S.Free
+      it.popAt = -99
     }
     this.cursor = 0
   }
@@ -201,6 +208,15 @@ export class PacketField {
   update(t: number, dt: number) {
     this.t = t
     for (const it of this.items) {
+      // собранный пакет возвращается на место, когда герой отошёл (иначе его тут же подберут снова)
+      if (this.respawnAfter > 0 && !it.dynamic && it.state === S.Taken && t - it.takenAt > this.respawnAfter) {
+        const b = it.pos
+        if (Math.hypot(this.lastP.x - b.x, this.lastP.z - b.z) > 4) {
+          it.state = S.Free
+          it.hover = b.y
+          it.popAt = t
+        }
+      }
       if (it.state !== S.Flying) continue
       it.vel.y -= 24 * dt
       it.pos.addScaledVector(it.vel, dt)
@@ -239,11 +255,14 @@ export class PacketField {
       }
       const since = t - it.takenAt
       const taken = it.state === S.Taken
-      const k = taken ? Math.max(0, 1 - since / 0.22) * (1 + since * 3) : 1
+      const k0 = taken ? Math.max(0, 1 - since / 0.22) * (1 + since * 3) : 1
       const b = it.pos
       let y = b.y
       if (it.state === S.Free) y = it.hover + Math.sin(t * 2.4 + i) * 0.12
       if (taken) y = it.hover + since * 2
+      // только что вернувшийся пакет «выпрыгивает» из ничего
+      const pop = it.popAt > -50 && !taken ? Math.min(1, (t - it.popAt) / 0.5) : 1
+      const k = k0 * (pop < 1 ? 1 + 2.70158 * (pop - 1) ** 3 + 1.70158 * (pop - 1) ** 2 : 1)
       bo.position.set(b.x, y, b.z)
       bo.rotation.set(0.5, t * 1.7 + i, 0.3)
       bo.scale.setScalar(k * (1 + 0.06 * Math.sin(t * 5 + i)))

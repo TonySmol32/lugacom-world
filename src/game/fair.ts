@@ -717,13 +717,20 @@ export function buildFair(): World {
     addCyl(0, 0, 0.5)
   }
 
+  // палатки (киоски и лавки), их коллайдеры и шарики — исчезают, когда площадь пустеет
+  const tentObjs: THREE.Object3D[] = []
+  const tentCols: Collider[] = []
+
   // ---------------- киоски ----------------
   for (const k of KIOSKS) {
     const g = buildKiosk(k)
     g.position.set(k.x, 0, k.z)
     g.rotation.y = k.rot
     group.add(g)
-    colliders.push({ type: 'box', x: k.x, z: k.z, hw: 1.85, hd: 1.45, rot: k.rot, top: 1000, solid: true })
+    const kcol: Collider = { type: 'box', x: k.x, z: k.z, hw: 1.85, hd: 1.45, rot: k.rot, top: 1000, solid: true }
+    colliders.push(kcol)
+    tentObjs.push(g)
+    tentCols.push(kcol)
     fader.add(g, { kind: 'box', x: k.x, z: k.z, hw: 1.9, hd: 1.5, rot: k.rot, bottom: 0, top: 5.0 })
   }
 
@@ -733,7 +740,10 @@ export function buildFair(): World {
     g.position.set(s.x, 0, s.z)
     g.rotation.y = s.rot
     group.add(g)
-    colliders.push({ type: 'box', x: s.x, z: s.z, hw: s.w / 2 + 0.35, hd: s.d / 2 + 0.35, rot: s.rot, top: 1000, solid: true })
+    const scol: Collider = { type: 'box', x: s.x, z: s.z, hw: s.w / 2 + 0.35, hd: s.d / 2 + 0.35, rot: s.rot, top: 1000, solid: true }
+    colliders.push(scol)
+    tentObjs.push(g)
+    tentCols.push(scol)
     fader.add(g, { kind: 'box', x: s.x, z: s.z, hw: s.w / 2 + 0.6, hd: s.d / 2 + 0.5, rot: s.rot, bottom: 0, top: s.h + 3.8 })
     if (s.id === 'exchange') {
       // вращающийся пакет данных над обменником
@@ -746,6 +756,7 @@ export function buildFair(): World {
       )
       cube.add(core, shell)
       group.add(cube)
+      tentObjs.push(cube)
       updaters.push((t) => {
         cube.rotation.set(0.5, t * 1.1, 0.3)
         cube.position.y = 10.6 + Math.sin(t * 2) * 0.25
@@ -945,7 +956,10 @@ export function buildFair(): World {
     loot: number
     above: number
     key: boolean
+    /** когда разбит (время мира), -1 — цел */
+    brokenAt: number
   }
+  let fairT = 0
   const crates: CrateRec[] = []
   {
     const cm = new THREE.MeshLambertMaterial({ map: crateTexture() })
@@ -961,7 +975,7 @@ export function buildFair(): World {
       const idx = crates.length
       const col: Collider = { type: 'box', x, z, hw: 0.68, hd: 0.68, rot, top: base + 1.3, bottom: base, solid: true, crate: idx }
       colliders.push(col)
-      crates.push({ idx, mesh: m, col, x, z, top: base + 1.3, alive: true, loot, above: -1, key })
+      crates.push({ idx, mesh: m, col, x, z, top: base + 1.3, alive: true, loot, above: -1, key, brokenAt: -1 })
       return idx
     }
     for (const c of CRATES) {
@@ -978,6 +992,7 @@ export function buildFair(): World {
   const breakCrate = (c: (typeof crates)[number], out: CrateHit[]) => {
     if (!c.alive) return
     c.alive = false
+    c.brokenAt = fairT
     c.mesh.visible = false
     const i = colliders.indexOf(c.col)
     if (i >= 0) colliders.splice(i, 1)
@@ -1027,18 +1042,35 @@ export function buildFair(): World {
     }
     return out
   }
-  const resetCrates = () => {
-    for (const c of crates) {
-      c.alive = true
-      c.mesh.visible = true
-      if (!colliders.includes(c.col)) colliders.push(c.col)
-    }
+  const restoreCrate = (c: CrateRec) => {
+    c.alive = true
+    c.brokenAt = -1
+    c.mesh.visible = true
+    if (!colliders.includes(c.col)) colliders.push(c.col)
   }
-  const syncQuest = (stage: number, mask: number) => {
+  const resetCrates = () => {
+    for (const c of crates) restoreCrate(c)
+  }
+  // ящики (кроме квестового) собираются заново, когда герой отошёл подальше — запасы пакетов возобновляются
+  const CRATE_RESPAWN = 150
+  updaters.push((t, _dt, focus) => {
+    fairT = t
+    for (const c of crates) {
+      if (c.alive || c.key || c.brokenAt < 0 || t - c.brokenAt < CRATE_RESPAWN) continue
+      if (Math.hypot(focus.x - c.x, focus.z - c.z) < 6) continue
+      // верхний ящик стопки возвращается только на нижний
+      const below = crates.find((o) => o.above === c.idx)
+      if (below && !below.alive) continue
+      restoreCrate(c)
+    }
+  })
+  let emptied = false
+  const syncQuest = (stage: number, mask: number, cake = false) => {
     questStage = stage
-    quest.sync(stage, mask)
-    comp.setTitle(stage >= 2 ? 'ДОМ ФИЛИНА' : 'ЖДЁТ КЛЮЧЕЙ')
-    comp.setSub(stage >= 2 ? '▶ ВОЙТИ' : 'ЗАКРЫТО')
+    // после тропы все ключи давно собраны: маяк снова горит над Филином, компьютер «молчит»
+    quest.sync(cake ? 0 : stage, mask)
+    comp.setTitle(cake ? 'НЕТ СИГНАЛА' : stage >= 2 ? 'ДОМ ФИЛИНА' : 'ЖДЁТ КЛЮЧЕЙ')
+    comp.setSub(cake ? 'ПУСТО' : stage >= 2 ? '▶ ВОЙТИ' : 'ЗАКРЫТО')
     // ключ из ящика уже подобран — ящик остаётся разбитым
     const kc = crates.find((c) => c.key)
     if (kc && (mask & 4) !== 0 && kc.alive) {
@@ -1249,6 +1281,7 @@ export function buildFair(): World {
       group.add(g)
       balloons.push({ g, ph: rand() * 6 })
     }
+    const kb0 = balloons.length
     for (const k of KIOSKS) {
       for (const sx of [-1.65, 1.65]) {
         const lx = sx
@@ -1256,12 +1289,15 @@ export function buildFair(): World {
         addBalloon(k.x + lx * Math.cos(k.rot) + lz * Math.sin(k.rot), 2.9, k.z - lx * Math.sin(k.rot) + lz * Math.cos(k.rot), 1.8 + rand() * 1.2)
       }
     }
+    for (const b of balloons.slice(kb0)) tentObjs.push(b.g)
     for (const p of lampTops) addBalloon(p.x, p.y + 0.1, p.z, 2 + rand() * 1.5)
     for (const sx of [-1, 1]) addBalloon(sx * 5.4, 6.6, ARCH_Z, 2.4)
+    const sb0 = balloons.length
     for (const s of SHOPS) for (const sx of [-1, 1]) {
       const p = { lx: sx * (s.w / 2 - 0.2), lz: s.d / 2 + 1.55 }
       addBalloon(s.x + p.lx * Math.cos(s.rot) + p.lz * Math.sin(s.rot), 3.2, s.z - p.lx * Math.sin(s.rot) + p.lz * Math.cos(s.rot), 2 + rand())
     }
+    for (const b of balloons.slice(sb0)) tentObjs.push(b.g)
     updaters.push((t) => {
       for (const b of balloons) {
         b.g.rotation.z = Math.sin(t * 1.3 + b.ph) * 0.09
@@ -1402,6 +1438,8 @@ export function buildFair(): World {
   for (let i = 2; i <= STAIRS.n; i += 3) pts.push(new THREE.Vector3(0, i * STAIR_RISE + 1.1, STAIRS.z0 - (i - 0.5) * STAIRS.run))
   for (const [px, pz] of [[-3.2, DECK.z + 3], [3.2, DECK.z + 3], [-5.8, DECK.z - 3], [5.8, DECK.z - 3]]) pts.push(new THREE.Vector3(px, DECK_Y + 1.1, pz))
   const packets = new PacketField(thinPackets(pts), 36, fairHeight)
+  // собранные пакеты возвращаются на свои места (валюта для магазинов должна возобновляться)
+  packets.respawnAfter = 75
   packetsRef = packets
   group.add(packets.group)
   updaters.push((t, dt) => packets.update(t, dt))
@@ -1454,6 +1492,17 @@ export function buildFair(): World {
     spinCrates,
     fader,
     quest: { ...quest, sync: syncQuest },
+    setEmpty: (on: boolean) => {
+      if (on === emptied) return
+      emptied = on
+      for (const o of tentObjs) o.visible = !on
+      for (const c of tentCols) {
+        const i = colliders.indexOf(c)
+        if (on && i >= 0) colliders.splice(i, 1)
+        else if (!on && i < 0) colliders.push(c)
+      }
+    },
+    onBounce: (c, power, px, pz) => quest.onBounce(c, power, px, pz),
     onEnter: () => {
       packets.reset()
       resetCrates()

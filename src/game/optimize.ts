@@ -349,11 +349,139 @@ function describe(mesh: THREE.Mesh, dynMat: Set<THREE.Material>, ignoreTranspare
   return { mesh, kindKey, material: m, bake, cast: mesh.castShadow, recv: mesh.receiveShadow, cell: '' }
 }
 
+// ---------------------------------------------------------------- z-fighting у персонажей
+interface CoFace {
+  /** ось (0 — x, 1 — y, 2 — z) и знак внешней нормали в пространстве корня */
+  a: number
+  s: number
+  /** координата плоскости грани */
+  plane: number
+  /** границы грани по двум другим осям */
+  lo: [number, number]
+  hi: [number, number]
+  /** s * plane: «высота» грани вдоль наружной нормали */
+  u: number
+  /** на сколько грань выдвинута наружу */
+  off: number
+}
+interface CoBox {
+  mesh: THREE.Mesh
+  rel: THREE.Matrix4
+  faces: (CoFace | null)[]
+}
+
+const _cv = new THREE.Vector3()
+
+/**
+ * Персонажи собраны из десятков кубиков: «живот» лежит в одной плоскости с футболкой, фартук — с животом,
+ * глаз — с белком и т. д. Две совпадающие грани одного цвета не видны, а разных — «мерцают» (z-fighting).
+ * Здесь, в позе покоя, находим такие пары граней и выдвигаем грань более позднего кубика (он «надет» сверху)
+ * на 4 мм наружу. Глазом незаметно, зато порядок слоёв становится однозначным на любом расстоянии.
+ */
+export function separateCoplanar(root: THREE.Object3D, eps = 0.004, tol = 0.012): number {
+  root.updateMatrixWorld(true)
+  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert()
+  const boxes: CoBox[] = []
+  root.traverse((o) => {
+    const m = o as THREE.Mesh
+    if (!m.isMesh || m.geometry.type !== 'BoxGeometry' || m.userData.noSeparate) return
+    for (let p: THREE.Object3D | null = m; p; p = p.parent) if (!p.visible) return
+    const pos = m.geometry.getAttribute('position')
+    const nor = m.geometry.getAttribute('normal')
+    if (!pos || !nor || pos.count !== 24) return
+    const rel = new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld)
+    const nm = new THREE.Matrix3().getNormalMatrix(rel)
+    const faces: (CoFace | null)[] = []
+    for (let f = 0; f < 6; f++) {
+      const n = _cv.set(nor.getX(f * 4), nor.getY(f * 4), nor.getZ(f * 4)).applyMatrix3(nm).normalize()
+      const ax = Math.abs(n.x) > 0.999 ? 0 : Math.abs(n.y) > 0.999 ? 1 : Math.abs(n.z) > 0.999 ? 2 : -1
+      if (ax < 0) {
+        faces.push(null)
+        continue
+      }
+      const s = n.getComponent(ax) > 0 ? 1 : -1
+      const o1 = (ax + 1) % 3
+      const o2 = (ax + 2) % 3
+      const lo: [number, number] = [Infinity, Infinity]
+      const hi: [number, number] = [-Infinity, -Infinity]
+      let pmin = Infinity
+      let pmax = -Infinity
+      for (let k = 0; k < 4; k++) {
+        _cv.set(pos.getX(f * 4 + k), pos.getY(f * 4 + k), pos.getZ(f * 4 + k)).applyMatrix4(rel)
+        const pc = _cv.getComponent(ax)
+        pmin = Math.min(pmin, pc)
+        pmax = Math.max(pmax, pc)
+        const c1 = _cv.getComponent(o1)
+        const c2 = _cv.getComponent(o2)
+        lo[0] = Math.min(lo[0], c1)
+        hi[0] = Math.max(hi[0], c1)
+        lo[1] = Math.min(lo[1], c2)
+        hi[1] = Math.max(hi[1], c2)
+      }
+      if (pmax - pmin > 1e-5) {
+        faces.push(null)
+        continue
+      }
+      faces.push({ a: ax, s, plane: pmin, lo, hi, u: s * pmin, off: 0 })
+    }
+    boxes.push({ mesh: m, rel, faces })
+  })
+
+  // кто лежит в одной плоскости с более ранним кубиком — выдвигается наружу
+  for (let j = 1; j < boxes.length; j++) {
+    for (const fj of boxes[j].faces) {
+      if (!fj) continue
+      for (let i = 0; i < j; i++) {
+        for (const fi of boxes[i].faces) {
+          if (!fi || fi.a !== fj.a || fi.s !== fj.s) continue
+          if (Math.min(fj.hi[0], fi.hi[0]) - Math.max(fj.lo[0], fi.lo[0]) < 1e-4) continue
+          if (Math.min(fj.hi[1], fi.hi[1]) - Math.max(fj.lo[1], fi.lo[1]) < 1e-4) continue
+          const ui = fi.u + fi.off
+          const d = fj.u + fj.off - ui
+          if (d > -tol && d < eps - 1e-6) fj.off = Math.max(fj.off, ui + eps - fj.u)
+        }
+      }
+    }
+  }
+
+  // применяем: двигаем все вершины, лежащие в плоскости выдвинутой грани (соседние грани «тянутся» за ней — щелей нет)
+  let moved = 0
+  for (const b of boxes) {
+    if (!b.faces.some((f) => f && f.off > 1e-6)) continue
+    const g = b.mesh.geometry.clone()
+    const pos = g.getAttribute('position') as THREE.BufferAttribute
+    const relInv = new THREE.Matrix4().copy(b.rel).invert()
+    for (let v = 0; v < pos.count; v++) {
+      _cv.set(pos.getX(v), pos.getY(v), pos.getZ(v)).applyMatrix4(b.rel)
+      let changed = false
+      for (const f of b.faces) {
+        if (!f || f.off <= 1e-6) continue
+        if (Math.abs(_cv.getComponent(f.a) - f.plane) < 1e-5) {
+          _cv.setComponent(f.a, _cv.getComponent(f.a) + f.s * f.off)
+          changed = true
+        }
+      }
+      if (changed) {
+        _cv.applyMatrix4(relInv)
+        pos.setXYZ(v, _cv.x, _cv.y, _cv.z)
+      }
+    }
+    pos.needsUpdate = true
+    g.computeBoundingBox()
+    g.computeBoundingSphere()
+    b.mesh.geometry.dispose()
+    b.mesh.geometry = g
+    moved++
+  }
+  return moved
+}
+
 /**
  * Склейка персонажа (енот, зверюшки). Движущиеся части (body, head, arms…) остаются отдельными
  * узлами, а все «неподвижные относительно своей части» меши внутри каждой части сливаются в 1–3 меша.
  */
 export function optimizeRig(root: THREE.Object3D, parts: (THREE.Object3D | null | undefined)[]) {
+  separateCoplanar(root)
   const dynamic = new Set<THREE.Object3D>([root])
   for (const p of parts) if (p) dynamic.add(p)
   root.updateMatrixWorld(true)

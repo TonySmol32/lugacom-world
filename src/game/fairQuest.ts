@@ -1,6 +1,6 @@
 import * as THREE from 'three'
 import { box, mat, mesh } from './materials'
-import { woodSignTexture, type Collider } from './level'
+import { MushroomSprings, spawnMushroom, woodSignTexture, type Collider } from './level'
 import { glowTexture } from './packets'
 import { makeTextSprite } from './materials'
 import type { OccluderFader } from './camFade'
@@ -39,7 +39,7 @@ export interface QuestCtx {
 
 export interface QuestApi {
   /** stage: 0 — квест не начат, 1 — идёт, 2 — путь домой открыт (компьютер); mask — собранные ключи (бит на ключ) */
-  sync(stage: number, mask: number): void
+  sync(stage: number, mask: number, cake?: boolean): void
   /** подобрать ключи рядом с игроком; возвращает номера подобранных */
   collect(p: THREE.Vector3): number[]
   /** разбит ящик с ключом: ключ вылетает из него */
@@ -50,6 +50,8 @@ export interface QuestApi {
   keyPos(i: number): THREE.Vector3
   /** где стоит Филин (для маркера) */
   owlPos: THREE.Vector3
+  /** герой приземлился на гриб-батут: гриб приседает и пружинит */
+  onBounce(c: Collider, power: number, px: number, pz: number): void
 }
 
 /** ключи не светятся столбом — только небольшой блик, заметный вблизи */
@@ -75,6 +77,8 @@ export function buildQuest(ctx: QuestCtx): QuestApi {
   const addSolidBox = (x: number, z: number, hw: number, hd: number, top = 1000, rot?: number) =>
     colliders.push({ type: 'box', x, z, hw, hd, top, solid: true, rot })
   const beamTex = beamTexture()
+  const mushSprings = new MushroomSprings()
+  updaters.push((_t, dt) => mushSprings.update(dt))
 
   const makeBeam = (color: number, r: number, h: number, opacity: number) => {
     const m = new THREE.Mesh(
@@ -246,31 +250,10 @@ export function buildQuest(ctx: QuestCtx): QuestApi {
     colliders.push({ type: 'box', x: R.x, z: R.z, hw: w / 2 + 0.4, hd: d / 2 + 0.4, rot: R.rot, top, solid: true })
     fader.add(g, { kind: 'box', x: R.x, z: R.z, hw: w / 2 + 0.4, hd: d / 2 + 0.4, rot: R.rot, bottom: 0, top: top + 1.9 }, 0.18)
 
-    // гриб-батут (тот же, что в лесу)
-    const CAP_R = 2.6
-    const CAP_Y0 = 0.62
-    const CAP_H = 0.85
-    const capPts: THREE.Vector2[] = [new THREE.Vector2(0.5, CAP_Y0 + 0.05), new THREE.Vector2(CAP_R * 0.88, CAP_Y0 - 0.12)]
-    for (let i = 0; i <= 16; i++) {
-      const a = (1 - i / 16) * (Math.PI / 2)
-      capPts.push(new THREE.Vector2(Math.sin(a) * CAP_R, CAP_Y0 + Math.cos(a) * CAP_H))
-    }
-    const capGeo = new THREE.LatheGeometry(capPts, 28)
-    const domeY = (r: number) => CAP_Y0 + CAP_H * Math.sqrt(Math.max(0, 1 - (r / CAP_R) ** 2))
+    // гриб-батут — тот же, что в лесу: приседает под героем и пружинит (MushroomSprings)
     const gy = fairHeight(KEY_MUSH.x, KEY_MUSH.z)
-    const mg = new THREE.Group()
-    mg.position.set(KEY_MUSH.x, gy, KEY_MUSH.z)
-    mesh(new THREE.CylinderGeometry(0.55, 0.8, 1.1, 10), 0xfff0dc, 0, 0.55, 0, mg)
-    mesh(capGeo, 0xff4f9e, 0, 0, 0, mg, { emissive: 0xff2f7e, ei: 0.25, side: THREE.DoubleSide })
-    const spot = (r: number, a: number, rad: number, col: number, em: number) => {
-      const s = mesh(new THREE.SphereGeometry(rad, 8, 5), col, Math.cos(a) * r, domeY(r) + 0.02, Math.sin(a) * r, mg, { emissive: em, ei: 0.35 })
-      s.scale.y = 0.4
-    }
-    spot(0, 0, 0.6, 0xffe14a, 0xffc400)
-    for (let k = 0; k < 5; k++) spot(1.15, (k / 5) * Math.PI * 2 + 0.3, 0.27, 0xffffff, 0xffffff)
-    for (let k = 0; k < 8; k++) spot(1.95, (k / 8) * Math.PI * 2, 0.3, 0xffffff, 0xffffff)
-    group.add(mg)
-    colliders.push({ type: 'cyl', x: KEY_MUSH.x, z: KEY_MUSH.z, r: CAP_R, top: gy + CAP_Y0 + CAP_H, solid: true, bounce: 21, profile: (dd) => gy + domeY(dd) })
+    const mush = spawnMushroom(group, colliders, KEY_MUSH.x, gy, KEY_MUSH.z)
+    mushSprings.add(mush.c, mush.g)
     // ключ на крыше (чуть позади центра «мишени»)
     const kp = { x: R.x + Math.sin(R.rot) * -0.2, z: R.z + Math.cos(R.rot) * -0.2 }
     addKeyItem(kp.x, top + 1.5, kp.z)
@@ -609,6 +592,7 @@ export function buildQuest(ctx: QuestCtx): QuestApi {
 
   const api: QuestApi = {
     owlPos: new THREE.Vector3(OWL_SPOT.x, DECK_Y + 0.62, OWL_SPOT.z),
+    onBounce: (c, power, px, pz) => mushSprings.kick(c, power, px, pz),
     keyPos: (i) => keys[i].base,
     sync(st, m) {
       stage = st

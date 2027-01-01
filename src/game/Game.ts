@@ -8,7 +8,7 @@ import { PixelFx, raccoonCloud } from './pixelFx'
 import { VIRUS, VirusMob } from './virus'
 import { optimizeWorld } from './optimize'
 import { Q, applyTier, qualityIsAuto, refineTier } from './quality'
-import { COMPUTER_TOAST, INTRO_LINES, NPCS, owlLines, TRAIL_CAKE_FOUND, TRAIL_CAKE_TAKEN, TRAIL_INTRO, TRAIL_MINIS, TRAIL_QUAKE, TRAIL_QUAKE2, TRAIL_SKY, type Line, type NpcDef, type OwlTag } from './dialogs'
+import { COMPUTER_TOAST, INTRO_LINES, NPCS, OWL_STUB, VILLAGE_EMPTY, owlLines, TRAIL_CAKE_FOUND, TRAIL_CAKE_TAKEN, TRAIL_INTRO, TRAIL_MINIS, TRAIL_QUAKE, TRAIL_QUAKE2, TRAIL_SKY, type Line, type NpcDef, type OwlTag } from './dialogs'
 import { Particles } from './particles'
 import { GameAudio, MUSIC_BASE } from './audio'
 import { clamp, lerp, lerpAngle, makeTextSprite } from './materials'
@@ -38,6 +38,8 @@ export interface ProgressState {
   packets: number
   level: LevelId
   levelName: string
+  /** площадь опустела (после тропы Филина) */
+  empty?: boolean
 }
 
 export interface PromptState {
@@ -492,6 +494,8 @@ export class Game {
     const f = this.world.fog
     this.scene.fog = new THREE.Fog(f.color, f.near, f.far)
     this.world.onEnter()
+    // после тропы Филина на площади нет ни палаток, ни зверей
+    this.world.setEmpty?.(id === 'fair' && this.save.cake)
     this.syncQuest()
   }
 
@@ -1317,6 +1321,10 @@ export class Game {
     for (const def of NPCS) {
       if (def.level !== id) continue
       const rig = createAnimal(def.kind, def.outfit)
+      if (def.scale) {
+        rig.root.scale.multiplyScalar(def.scale)
+        rig.height *= def.scale
+      }
       let x = def.x
       let z = def.z
       if (def.walk) {
@@ -1404,6 +1412,7 @@ export class Game {
       packets: this.save.packets + this.pending,
       level: this.level,
       levelName: this.world.name,
+      empty: this.level === 'fair' && this.save.cake,
     })
   }
   private _bitsDirty = false
@@ -1419,6 +1428,15 @@ export class Game {
       const def = n.def
       const rig = n.rig
       const talkingToMe = this.dialog?.npc === n
+
+      // после тропы Филина на площади остался только сам Филин
+      if (this.level === 'fair' && this.save.cake && def.id !== 'owl-boss') {
+        if (rig.root.visible) rig.root.visible = false
+        n.plate.visible = false
+        n.chat?.forEach((b) => (b.visible = false))
+        n.bubbles.forEach((set) => set.forEach((b) => (b.visible = false)))
+        continue
+      }
 
       // прогулка по маршруту (во время разговора стоит)
       let moving = 0
@@ -1578,9 +1596,14 @@ export class Game {
     let lines = n.def.lines
     let tag: OwlTag | undefined
     if (n.def.id === 'owl-boss') {
-      const o = owlLines(this.save.quest, this.save.keys)
-      lines = o.lines
-      tag = o.tag
+      if (this.save.cake) {
+        lines = OWL_STUB
+        tag = 'stub'
+      } else {
+        const o = owlLines(this.save.quest, this.save.keys)
+        lines = o.lines
+        tag = o.tag
+      }
     }
     // камера встанет сбоку — с той стороны линии «герой — собеседник», где она уже стоит
     const dx = n.pos.x - this.pos.x
@@ -2146,7 +2169,7 @@ export class Game {
       }
       return
     }
-    q.sync(this.save.quest, this.save.keys)
+    q.sync(this.save.quest, this.save.keys, this.save.cake)
     this.emitQuest()
   }
 
@@ -2157,7 +2180,10 @@ export class Game {
     const n = keys.filter(Boolean).length
     let title: string
     let hint: string
-    if (stage === 0) {
+    if (this.save.cake) {
+      title = 'Поговори с Филином'
+      hint = 'Куда все пропали? Его домик на холме, на севере — иди к маркеру'
+    } else if (stage === 0) {
       title = 'Загляни к Филину'
       hint = 'Деревянная лестница за ярмаркой, на севере, ведёт к его домику'
     } else if (stage === 1 && n < 3) {
@@ -2170,7 +2196,7 @@ export class Game {
       title = 'Путь открыт!'
       hint = 'Вернись к компьютеру у входа — он перенесёт тебя к дому Филина'
     }
-    const key = `${stage}|${m}`
+    const key = `${stage}|${m}|${this.save.cake ? 1 : 0}`
     if (key === this.lastQuestKey) return
     this.lastQuestKey = key
     this.cb.onQuest?.({ stage, keys, title, hint })
@@ -2200,6 +2226,9 @@ export class Game {
       writeSave(this.save)
       this.syncQuest()
       this.cb.onToast('Квест: найди три ключа на ярмарке! 🗝️', 4200)
+    } else if (tag === 'stub') {
+      this.audio.star()
+      this.cb.onLevelTitle('Продолжение следует…', 'Спасибо, что играешь в Лугаком!')
     } else if (tag === 'finish') {
       this.save.quest = 2
       writeSave(this.save)
@@ -2219,7 +2248,7 @@ export class Game {
     const q = this.world.quest
     if (this.mode === 'play' && !this.cut && !this.teleporting && this.level === 'fair' && q) {
       const st = this.save.quest
-      if (st === 0 || (st === 1 && this.save.keys === 7)) {
+      if (this.save.cake || st === 0 || (st === 1 && this.save.keys === 7)) {
         target = q.owlPos.clone()
         target.y += 4.4
         label = 'Филин Бубо'
@@ -2282,6 +2311,7 @@ export class Game {
   /** подсказка «что делать дальше» на ярмарке */
   private fairHint() {
     const st = this.save.quest
+    if (this.save.cake) return 'На площади пусто… Куда все делись? Поговори с Филином — его домик на холме, на севере.'
     if (st === 0) return 'Ярмарка ещё не началась. Собирай пакеты данных, а загляни к Филину — его домик на холме на севере!'
     if (st === 1) return this.save.keys === 7 ? 'Все ключи собраны — неси их Филину!' : 'Найди три ключа для Филина — они спрятаны где-то на ярмарке.'
     return 'Компьютер у входа включён — он перенесёт тебя к дому Филина.'
@@ -2289,6 +2319,13 @@ export class Game {
 
   /** компьютер на ярмарке: после квеста — дорога дальше, до квеста — закрыт */
   private useFairComputer() {
+    if (this.save.cake) {
+      const cp = this.world.computerPos
+      this.audio.gasp()
+      this.particles.burst(cp.x, cp.y + 1.6, cp.z, 14, 3, [0x59e0ff, 0xffffff], 0.16, 0.8, 3, -3)
+      this.cb.onToast('Компьютер молчит: сигнала нет. Сначала поговори с Филином!', 3600)
+      return
+    }
     if (this.save.quest >= 2) {
       this.startTeleport('trail')
       return
@@ -2352,12 +2389,17 @@ export class Game {
     this.introTurn = 0.8
     this.audio.star()
     this.cb.onFade(0, 900)
-    this.cb.onLevelTitle('Продолжение следует…', 'Торт доставлен, но вирус уже рядом')
+    this.cb.onLevelTitle(this.world.name, 'Площадь опустела…')
     for (let i = 0; i < 40; i++) {
       const a = Math.random() * Math.PI * 2
       this.particles.emit(this.pos.x, this.pos.y + 0.2, this.pos.z, Math.cos(a) * 3, 2 + Math.random() * 4, Math.sin(a) * 3, 1, 0.16, i % 2 ? 0x59e0ff : 0xffffff, -2)
     }
-    this.after(3.4, () => this.cb.onToast('🎂 Торт у Лугакома! Но огромный вирус летит к деревне… Следующий уровень — уже скоро!', 7000))
+    // Лугаком замечает, что все исчезли
+    this.after(2.4, () =>
+      this.say(VILLAGE_EMPTY, () => {
+        this.cb.onToast('Задание: поговори с Филином — его домик на холме, на севере 🦉', 6000)
+      }),
+    )
   }
 
   private arriveAtFair() {
@@ -3219,7 +3261,7 @@ export class Game {
     if (this.mode === 'play' && !this.dialog && !this.teleporting && !this.cut && !this.seq && !this.dead) {
       if (useTrail) prompt = { text: (this.tr?.killed ?? 0) >= 3 ? 'Включить компьютер' : 'Осмотреть компьютер', kind: 'use', icon: 'computer' }
       else if (useComputer) prompt = { text: 'Включить компьютер', kind: 'use', icon: 'computer' }
-      else if (useFair) prompt = { text: this.save.quest >= 2 ? 'Включить компьютер' : 'Осмотреть компьютер', kind: 'use', icon: 'computer' }
+      else if (useFair) prompt = { text: this.save.quest >= 2 && !this.save.cake ? 'Включить компьютер' : 'Осмотреть компьютер', kind: 'use', icon: 'computer' }
       else if (nearest) prompt = { text: `${nearest.def.species} ${nearest.def.name}`, kind: 'talk' }
     }
     const pkey = prompt ? `${prompt.kind}:${prompt.text}` : ''

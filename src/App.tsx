@@ -706,7 +706,7 @@ export default function App() {
                     <div className="h-full rounded-full bg-gradient-to-r from-[#1d4be8] to-[#19d6a0] transition-[width] duration-300" style={{ width: `${progress.pct}%` }} />
                   </div>
                 ) : (
-                  <div className="mt-0.5 text-[11px] text-[#ffe14a] outlined">лавки закрыты — скоро открытие</div>
+                  <div className="mt-0.5 text-[11px] text-[#ffe14a] outlined">{progress.empty ? 'площадь опустела… где все?' : 'лавки закрыты — скоро открытие'}</div>
                 )}
               </div>
               {objective && (

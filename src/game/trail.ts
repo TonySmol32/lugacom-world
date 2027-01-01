@@ -7,6 +7,7 @@ import { buildComputer, buildRouter, dataTexture, hash, MushroomSprings, spawnMu
 import { buildGiantVirus, type ArenaBounds } from './virus'
 import { OccluderFader } from './camFade'
 import { buildGladeDecor } from './trailDecor'
+import { buildButterflies, buildPollen, buildRockBody, buildWallForest, type ScenCtx } from './trailScenery'
 
 // =====================================================================
 //  Сюжетный уровень «Тропа Филина»
@@ -43,12 +44,31 @@ function keyed(keys: Keys, s: number): number {
   }
   return keys[keys.length - 1][1]
 }
+/** плавная кривая (Catmull-Rom) по ключевым точкам */
+function spline(keys: Keys, s: number): number {
+  const last = keys.length - 1
+  if (s <= keys[0][0]) return keys[0][1]
+  if (s >= keys[last][0]) return keys[last][1]
+  let i = 0
+  while (s > keys[i + 1][0]) i++
+  const [a, va] = keys[i]
+  const [b, vb] = keys[i + 1]
+  const t = (s - a) / (b - a)
+  const p0 = keys[Math.max(0, i - 1)][1]
+  const p3 = keys[Math.min(last, i + 2)][1]
+  return 0.5 * (2 * va + (-p0 + vb) * t + (2 * p0 - 5 * va + 4 * vb - p3) * t * t + (-p0 + 3 * va - 3 * vb + p3) * t * t * t)
+}
+/** ось тропы: сначала плавно уходит влево, потом возвращается; на подъёме — дуга вправо; на вершине — прямая к дому */
+const CX: Keys = [[-8, 0], [14, 0], [28, -2.4], [42, -5.0], [54, -4.2], [64, -0.8], [72, 0], [100, 0], [114, 0], [123.5, -0.2], [130, 0.8], [136.5, 2.4], [143, 3.2], [149.5, 3.6], [156, 3.4], [162.5, 2.0], [169, 1.2], [175.5, 0.0], [186, 0], [400, 0]]
+export const trailCx = (s: number) => spline(CX, s)
+/** на сколько градусов тропа «смотрит» в сторону: камера поворачивается вслед */
+const trailHeading = (s: number) => -Math.atan((trailCx(s + 2) - trailCx(s - 2)) / 4)
 /** высота скал по сторонам */
 const WT: Keys = [[-14, 20], [-2, 8], [58, 9], [66, 22], [110, 25], [150, 28], [186, 31], [196, 27], [280, 27.5], [300, 50]]
 
 export function trailTerrain(x: number, z: number): number {
   const s = -z
-  const al = Math.abs(x)
+  const al = Math.abs(x - trailCx(s))
   const corr = 1 - smooth(CORR_END - 0.4, CORR_END + 0.4, s)
   const gentle = (Math.sin(s * 0.11 + x * 0.2) * 0.2 + Math.sin(x * 0.45 - s * 0.07) * 0.12) * smooth(-3, 8, s)
   const floor = lerp(-11, gentle, corr)
@@ -118,6 +138,8 @@ function buildTerrainMesh(): THREE.Object3D {
   const rockB = new THREE.Color(0x7a6a9a)
   const deep = new THREE.Color(0x24306e)
   const meadow = new THREE.Color(0x6fdc62)
+  const rockDark = new THREE.Color(0x5a5478)
+  const mossC = new THREE.Color(0x4aa848)
   const c = new THREE.Color()
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i)
@@ -129,11 +151,16 @@ function buildTerrainMesh(): THREE.Object3D {
     const n = hash(Math.round(x * 0.8), Math.round(z * 0.8))
     const slope = Math.abs(trailTerrain(x + 1.2, z) - h) + Math.abs(trailTerrain(x, z + 1.2) - h)
     if (h < -6) c.copy(deep).lerp(rockB, smooth(-11, -6, h) * 0.6)
-    else if (slope > 3.6 || h < -0.5) c.copy(rockA).lerp(rockB, n * 0.6 + smooth(0, 25, h) * 0.3)
-    else {
+    else if (slope > 3.6 || h < -0.5) {
+      c.copy(rockA).lerp(rockB, n * 0.6 + smooth(0, 25, h) * 0.3)
+      // слои породы и мох: стены ущелья больше не голые серые полосы
+      c.lerp(rockDark, (Math.sin(h * 1.6 + n * 2.4) * 0.5 + 0.5) * 0.28)
+      const mn = hash(Math.round(x * 0.28), Math.round(z * 0.28)) * 0.6 + hash(Math.round(x * 0.9 + 7), Math.round(z * 0.9)) * 0.4
+      c.lerp(mossC, smooth(0.32, 0.62, mn) * 0.82 * smooth(0.5, 5, h))
+    } else {
       c.copy(grassA).lerp(grassB, 0.25 + n * 0.5)
       if (h > 18) c.lerp(meadow, 0.5)
-      if (s > -6 && s < CORR_END && Math.abs(x - 0.8 * Math.sin(s * 0.13)) < 1.7) c.lerp(dirt, 0.85)
+      if (s > -6 && s < CORR_END && Math.abs(x - trailCx(s) - 0.8 * Math.sin(s * 0.13)) < 1.7) c.lerp(dirt, 0.85)
     }
     colors[i * 3] = c.r
     colors[i * 3 + 1] = c.g
@@ -356,7 +383,7 @@ export function buildTrail(): World {
   const colliders: Collider[] = []
   const updaters: ((t: number, dt: number, focus: THREE.Vector3) => void)[] = []
   const rand = rng(4242)
-  const W = (s: number, lat: number) => ({ x: lat, z: -s })
+  const W = (s: number, lat: number) => ({ x: trailCx(s) + lat, z: -s })
   let camFlip = false
   // дом и деревья на опушке становятся прозрачными, когда оказываются между камерой и героем
   const fader = new OccluderFader()
@@ -525,12 +552,18 @@ export function buildTrail(): World {
     const stems = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.025, 0.025, 0.4, 4), mat(0x2e8a3a, { plain: true }), FN)
     const petals = [0xff5fa8, 0xffd84a, 0xffffff, 0x8f6bff, 0xff8a3d, 0x4fd8ff]
     let nf = 0
-    for (let i = 0; i < 1800 && nf < FN; i++) {
+    let nGlade = 0
+    let nWood = 0
+    for (let i = 0; i < 2600 && nf < FN; i++) {
       const onGlade = i % 2 === 0
+      // на полянке перед домом цветов мало: лужайка должна оставаться просторной и чистой
+      if (onGlade ? nGlade >= 46 : nWood >= 300) continue
       const s = onGlade ? GLADE_S0 + 2 + rand() * (GLADE_S1 - GLADE_S0 - 6) : -8 + rand() * 66
       const lat = (rand() - 0.5) * (onGlade ? 17 : 13)
       if (!onGlade && Math.abs(lat) < 1.8) continue
       if (onGlade && Math.abs(lat - HOUSE_X) < 5.2 && s > HOUSE_S - 6) continue
+      if (onGlade) nGlade++
+      else nWood++
       const { x, z } = W(s, lat)
       const y = onGlade ? GLADE_Y : trailTerrain(x, z)
       o.rotation.set(0, 0, 0)
@@ -585,22 +618,17 @@ export function buildTrail(): World {
     colliders.push({ type: 'box', x: p.x, z: p.z, hw: 3.3, hd: 0.5, top: gy + 0.9, solid: true })
   }
 
-  // ---------------- блоки-платформы ----------------
+  // ---------------- скальные платформы ----------------
+  // вид — кусок горы (мшистая шапка + слоистая порода, столб уходит в туман), а хождение — по плоской верхушке
+  const platSpots: { x: number; y: number; z: number }[] = []
   const block = (o: { s: number; lat: number; w: number; d?: number; top: number; down?: number; thin?: boolean }) => {
     const d = o.d ?? o.w
     const down = o.down ?? 1.6
     const p = W(o.s, o.lat)
-    const g = new THREE.Group()
+    const g = buildRockBody(rand, { w: o.w, d, down })
     g.position.set(p.x, o.top, p.z)
-    const under = new THREE.Mesh(taperGeo(o.w, down, d, { bottom: o.thin === false ? 0.7 : 0.45, bottomZ: o.thin === false ? 0.7 : 0.45 }), mat(0x9a6a44, { flat: true }))
-    under.position.y = -0.3 - down / 2
-    under.castShadow = under.receiveShadow = true
-    g.add(under)
-    box(o.w + 0.15, 0.3, d + 0.15, 0x59d36a, 0, -0.15, 0, g)
-    box(o.w - 0.6, 0.05, d - 0.6, 0x86f08a, 0, 0.01, 0, g)
-    const cols = [0x59e0ff, 0x59ffa0]
-    for (const sx of [-1, 1]) box(0.12, 0.12, 0.12, cols[Math.floor(Math.abs(o.s) % 2)], sx * (o.w / 2 - 0.05), 0.12, d / 2 - 0.05, g, { emissive: cols[Math.floor(Math.abs(o.s) % 2)], ei: 1.2, plain: true })
     group.add(g)
+    if (down > 4 && o.thin !== false) platSpots.push({ x: p.x, y: o.top + 1.9, z: p.z })
     const c: Collider = { type: 'box', x: p.x, z: p.z, hw: o.w / 2 + 0.05, hd: d / 2 + 0.05, top: o.top, solid: true }
     if (o.thin !== false && down < 4) c.bottom = o.top - 1.4
     colliders.push(c)
@@ -608,8 +636,8 @@ export function buildTrail(): World {
   }
 
   // --- часть 1: платформы через обрыв
-  block({ s: 65, lat: 0, w: 4.4, top: 0 })
-  block({ s: 72.5, lat: -1.6, w: 3.8, top: 0 })
+  block({ s: 65, lat: 0, w: 4.4, top: 0, down: 9 })
+  block({ s: 72.5, lat: -1.6, w: 3.8, top: 0, down: 9 })
   // единственная движущаяся платформа
   const MV = { s: 80.5, amp: 3.3, w: 3.8 }
   const mv = block({ s: MV.s, lat: 0, w: MV.w, top: 0 })
@@ -621,15 +649,14 @@ export function buildTrail(): World {
     box(MV.amp * 2 + MV.w + 1.4, 0.16, 0.3, 0x3a4a8a, p.x, -1.2, p.z, group, { emissive: 0x59e0ff, ei: 0.3 })
     for (const sx of [-1, 1]) box(0.5, 1.4, 0.5, 0x3a4a8a, p.x + sx * (MV.amp + MV.w / 2 + 0.7), -0.6, p.z, group)
   }
-  block({ s: 89, lat: 1.6, w: 3.8, top: 0 })
+  block({ s: 89, lat: 1.6, w: 3.8, top: 0, down: 9 })
   // остров с грибом
   const sprs = new MushroomSprings()
   {
     const p = W(97.5, 0)
     const g = new THREE.Group()
     g.position.set(p.x, 0, p.z)
-    mesh(new THREE.CylinderGeometry(3.6, 1.6, 14, 12), 0x9a6a44, 0, -7.2, 0, g, { flat: true })
-    mesh(new THREE.CylinderGeometry(3.7, 3.7, 0.3, 14), 0x59d36a, 0, -0.15, 0, g, { flat: true })
+    g.add(buildRockBody(rand, { w: 7.2, down: 14, round: true, end: 0.4 }))
     group.add(g)
     colliders.push({ type: 'cyl', x: p.x, z: p.z, r: 3.6, top: 0, solid: true })
     const m = spawnMushroom(group, colliders, p.x, 0, p.z)
@@ -639,18 +666,20 @@ export function buildTrail(): World {
   const LEDGE = { s0: 103.5, s1: 118 }
   block({ s: (LEDGE.s0 + LEDGE.s1) / 2, lat: 0, w: 13, d: LEDGE.s1 - LEDGE.s0, top: 5, down: 16, thin: false })
   // --- подъём по платформам
-  const CLIMB: { s: number; lat: number; w: number; top: number }[] = [
-    { s: 123.5, lat: -1.8, w: 4.0, top: 6.5 },
-    { s: 130, lat: 1.8, w: 4.0, top: 8.0 },
-    { s: 136.5, lat: -1.8, w: 3.8, top: 9.5 },
-    { s: 143, lat: 1.8, w: 3.8, top: 11.0 },
-    { s: 149.5, lat: -1.8, w: 3.6, top: 12.5 },
-    { s: 156, lat: 1.8, w: 3.6, top: 14.0 },
-    { s: 162.5, lat: -1.8, w: 3.6, top: 15.5 },
-    { s: 169, lat: 1.8, w: 3.8, top: 17.0 },
-    { s: 175.5, lat: -1.4, w: 3.8, top: 18.5 },
+  // x мировые: подъём идёт дугой вправо и обратно (ось тропы trailCx следует за ними)
+  const CLIMB_RAW: { s: number; x: number; w: number; top: number }[] = [
+    { s: 123.5, x: -1.2, w: 4.0, top: 6.5 },
+    { s: 130, x: 1.8, w: 4.0, top: 8.0 },
+    { s: 136.5, x: 4.2, w: 3.8, top: 9.5 },
+    { s: 143, x: 2.4, w: 3.8, top: 11.0 },
+    { s: 149.5, x: 4.8, w: 3.6, top: 12.5 },
+    { s: 156, x: 2.6, w: 3.6, top: 14.0 },
+    { s: 162.5, x: 0.4, w: 3.6, top: 15.5 },
+    { s: 169, x: 1.8, w: 3.8, top: 17.0 },
+    { s: 175.5, x: -0.8, w: 3.8, top: 18.5 },
   ]
-  for (const c of CLIMB) block({ ...c, down: 2.2 })
+  const CLIMB = CLIMB_RAW.map((c) => ({ s: c.s, lat: c.x - trailCx(c.s), w: c.w, top: c.top }))
+  for (const c of CLIMB) block({ ...c, down: c.top + 9 })
   // площадка с грибом
   const MP = { s: 184, top: 20, w: 7 }
   block({ s: MP.s, lat: 0, w: MP.w, top: MP.top, down: 31, thin: false })
@@ -667,7 +696,7 @@ export function buildTrail(): World {
     const g = new THREE.Group()
     g.position.set(p.x, GLADE_Y, p.z)
     mesh(new THREE.BoxGeometry(24, 0.5, len + 0.6), 0x59d36a, 0, -0.25, 0, g, { flat: true })
-    mesh(taperGeo(24, 36.5, len + 0.6, { bottom: 0.6, bottomZ: 0.7 }), 0x9a6a44, 0, -0.5 - 18.25, 0, g, { flat: true })
+    mesh(taperGeo(24, 36.5, len + 0.6, { bottom: 0.6, bottomZ: 0.7 }), 0x8a84a6, 0, -0.5 - 18.25, 0, g, { flat: true })
     mesh(new THREE.BoxGeometry(23.4, 0.05, len), 0x86f08a, 0, 0.01, 0, g, { flat: true })
     group.add(g)
     colliders.push({ type: 'box', x: p.x, z: p.z, hw: 9.5, hd: len / 2, top: GLADE_Y, solid: true })
@@ -799,6 +828,18 @@ export function buildTrail(): World {
   group.add(packets.group)
   updaters.push((t, dt) => packets.update(t, dt))
 
+  // ---------------- лес по склонам, полки-садики, пыльца и бабочки ----------------
+  const scen: ScenCtx = { group, updaters, rand, terrain: trailTerrain, cx: trailCx }
+  buildWallForest(scen, 6, 188, (s) => keyed(WT, s))
+  buildPollen(scen, 120)
+  {
+    const fly: { x: number; y: number; z: number }[] = []
+    for (const s of [14, 26, 38, 49]) fly.push({ x: trailCx(s) + (s % 2 ? 2.6 : -2.6), y: 1.7, z: -s })
+    for (const sp of platSpots) fly.push(sp)
+    for (const s of [205, 226, 244]) fly.push({ x: s % 2 ? 4.5 : -5, y: GLADE_Y + 1.7, z: -s })
+    buildButterflies(scen, fly)
+  }
+
   // ---------------- обновление ----------------
   const update = (t: number, dt: number, focus: THREE.Vector3) => {
     nowT = t
@@ -807,11 +848,12 @@ export function buildTrail(): World {
   const clampPlayer = (p: THREE.Vector3, v: THREE.Vector3) => {
     const s = -p.z
     const b = s < CORR_END - 2 ? 6.6 : 9.2
-    if (p.x < -b) {
-      p.x = -b
+    const c0 = trailCx(s)
+    if (p.x < c0 - b) {
+      p.x = c0 - b
       if (v.x < 0) v.x = 0
-    } else if (p.x > b) {
-      p.x = b
+    } else if (p.x > c0 + b) {
+      p.x = c0 + b
       if (v.x > 0) v.x = 0
     }
     if (s < -6) {
@@ -826,7 +868,7 @@ export function buildTrail(): World {
 
   const spawns = [
     { x: startPad.x, y: 0, z: startPad.z, facing: Math.PI },
-    { x: 0, y: 0, z: -56, facing: Math.PI },
+    { x: trailCx(56), y: 0, z: -56, facing: Math.PI },
     { x: 0, y: 5, z: -108, facing: Math.PI },
     { x: 2.6, y: MP.top, z: -181.5, facing: Math.PI },
     { x: doorFront.x, y: GLADE_Y, z: doorFront.z + 8.6, facing: 0 },
@@ -945,7 +987,7 @@ export function buildTrail(): World {
       routers.forEach((r) => r.setActive(false, nowT))
       fader.reset()
     },
-    camYawAt: () => (camFlip ? Math.PI : 0),
+    camYawAt: (s) => (camFlip ? Math.PI : trailHeading(s)),
     tick,
     onBounce: (c, power, px, pz) => sprs.kick(c, power, px, pz),
     trail,
