@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { Q } from './quality'
 import type { KioskPattern } from './fairLayout'
 
 export const css = (hex: number) => '#' + hex.toString(16).padStart(6, '0')
@@ -10,7 +11,7 @@ export function canvasTex(w: number, h: number, draw: (g: CanvasRenderingContext
   draw(c.getContext('2d')!)
   const t = new THREE.CanvasTexture(c)
   t.colorSpace = THREE.SRGBColorSpace
-  t.anisotropy = 4
+  t.anisotropy = Q.aniso
   if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping
   return t
 }

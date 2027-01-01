@@ -149,7 +149,7 @@ export function HeroesPanel({ onBack, navRef }: Props) {
   }
 
   return (
-    <div className="anim-pop pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-[#0c0838]/65 p-2 backdrop-blur-sm sm:p-4">
+    <div className="anim-pop pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-[#0c0838]/80 p-2 sm:p-4">
       <div
         className="relative flex max-h-[96vh] w-[min(96vw,940px)] flex-col overflow-hidden rounded-[28px] border-[5px] border-white bg-[#120c46]/95 shadow-2xl"
         style={{ height: 'min(96vh, 640px)' }}

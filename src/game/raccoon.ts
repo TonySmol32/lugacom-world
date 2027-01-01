@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { box, mat, mesh } from './materials'
+import { optimizeRig } from './optimize'
 import { inEllipse, pixMat, pixelTexture, pointInPoly, taperGeo } from './pixel'
 
 export interface RaccoonRig {
@@ -310,6 +311,7 @@ export function createRaccoon(): RaccoonRig {
   root.traverse((o) => {
     if ((o as THREE.Mesh).isMesh) o.castShadow = true
   })
+  optimizeRig(root, [body, torso, head, jaw, ...eyes, armL, armR, hands[0], hands[1], legL, legR, tail, ...tailSegs])
   return {
     root, body, torso, head, jaw, eyes, armL, armR,
     handL: hands[0], handR: hands[1], legL, legR, tail, tailSegs,

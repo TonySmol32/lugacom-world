@@ -22,7 +22,7 @@ export interface FadeShape {
   top: number
 }
 
-interface Entry {
+export interface FadeEntry {
   root: THREE.Object3D
   shape: FadeShape
   mats: THREE.Material[]
@@ -94,7 +94,12 @@ function occludes(s: FadeShape, a: THREE.Vector3, b: THREE.Vector3): 0 | 1 | 2 {
 }
 
 export class OccluderFader {
-  private entries: Entry[] = []
+  private entries: FadeEntry[] = []
+
+  /** для оптимизатора мира: корни преград и их (копии) материалов */
+  getEntries(): FadeEntry[] {
+    return this.entries
+  }
 
   /**
    * Зарегистрировать преграду. Материалы копируются (общие материалы мира не трогаем),
@@ -126,7 +131,7 @@ export class OccluderFader {
     for (const e of this.entries) this.apply(e, 1)
   }
 
-  private apply(e: Entry, a: number) {
+  private apply(e: FadeEntry, a: number) {
     e.alpha = a
     const solid = a > 0.995
     for (const m of e.mats) {

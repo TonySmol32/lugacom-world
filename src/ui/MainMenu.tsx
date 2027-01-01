@@ -102,7 +102,7 @@ function Confirm({
   onYes: () => void
 }) {
   return (
-    <div className="anim-pop pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-[#0c0838]/65 p-4 backdrop-blur-sm" onClick={onNo}>
+    <div className="anim-pop pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-[#0c0838]/80 p-4" onClick={onNo}>
       <div
         className="w-[min(92vw,460px)] rounded-[28px] border-[5px] border-white bg-[#120c46]/95 px-6 pb-5 pt-5 text-center shadow-2xl"
         role="alertdialog"

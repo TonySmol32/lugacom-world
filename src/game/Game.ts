@@ -3,6 +3,8 @@ import { createRaccoon, animateRaccoon, type RaccoonRig } from './raccoon'
 import { createAnimal, type AnimalRig } from './animals'
 import { CHECKPOINTS, FINISH_S, GOAL, HOUSE_DOOR, buildWorld, pathYaw, toWorld, type Collider, type CrateHit, type LevelId, type World } from './level'
 import { buildFair } from './fair'
+import { optimizeWorld } from './optimize'
+import { Q, applyTier, qualityIsAuto, refineTier } from './quality'
 import { COMPUTER_TOAST, INTRO_LINES, NPCS, owlLines, type Line, type NpcDef, type OwlTag } from './dialogs'
 import { Particles } from './particles'
 import { GameAudio, MUSIC_BASE } from './audio'
@@ -153,6 +155,11 @@ interface DialogRun {
   tag?: OwlTag
 }
 
+/** направление солнца и базис его «камеры» — для привязки теней к сетке текселей */
+const SUN_OFF = new THREE.Vector3(32, 52, 24)
+const SUN_L = SUN_OFF.clone().normalize()
+const SUN_RIGHT = new THREE.Vector3(0, 1, 0).cross(SUN_L).normalize()
+const SUN_UP = SUN_L.clone().cross(SUN_RIGHT).normalize()
 const STEP = 0.4
 const PR = 0.42
 const detectTouch = () =>
@@ -300,27 +307,39 @@ export class Game {
     this.save = loadSave()
     this.level = this.save.tutorialDone ? 'fair' : 'forest'
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+    this.renderer = new THREE.WebGLRenderer({ antialias: Q.antialias, powerPreference: 'high-performance', stencil: false })
+    // уточняем уровень качества по названию видеокарты (слабые мобильные GPU и программный рендер → «низкое»)
+    try {
+      const gl = this.renderer.getContext()
+      const ext = gl.getExtension('WEBGL_debug_renderer_info')
+      const gpu = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : ''
+      const t = refineTier(Q.tier, gpu, qualityIsAuto())
+      if (t !== Q.tier) applyTier(t)
+      if (location.search.includes('debug')) console.info(`[quality] ${Q.tier} · ${gpu}`)
+    } catch {
+      /* расширение недоступно */
+    }
+    this.renderer.setPixelRatio(this.targetPixelRatio())
     this.renderer.setSize(container.clientWidth, container.clientHeight)
-    this.renderer.shadowMap.enabled = true
+    this.renderer.shadowMap.enabled = Q.shadows
     this.renderer.shadowMap.type = THREE.PCFShadowMap
     this.renderer.domElement.style.touchAction = 'none'
     this.renderer.domElement.style.display = 'block'
     container.appendChild(this.renderer.domElement)
 
-    this.camera = new THREE.PerspectiveCamera(58, container.clientWidth / container.clientHeight, 0.1, 900)
+    // near 0.1 → 0.25: буфер глубины в 3 раза точнее — плоские детали (таблички, платформы) не «сыпятся»
+    this.camera = new THREE.PerspectiveCamera(58, container.clientWidth / container.clientHeight, 0.25, 760)
 
     // свет
     this.scene.add(new THREE.HemisphereLight(0xc9e6ff, 0x7bbf7a, 1.45))
     this.sun = new THREE.DirectionalLight(0xfff0d0, 2.4)
     this.sun.castShadow = true
-    this.sun.shadow.mapSize.set(2048, 2048)
+    this.sun.shadow.mapSize.set(Q.shadowSize, Q.shadowSize)
     const sc = this.sun.shadow.camera
-    sc.left = -26
-    sc.right = 26
-    sc.top = 26
-    sc.bottom = -26
+    sc.left = -Q.shadowArea
+    sc.right = Q.shadowArea
+    sc.top = Q.shadowArea
+    sc.bottom = -Q.shadowArea
     sc.near = 1
     sc.far = 150
     this.sun.shadow.bias = -0.0006
@@ -373,6 +392,11 @@ export class Game {
     let w = this.worlds[id]
     if (w) return w
     w = id === 'forest' ? buildWorld() : buildFair()
+    // тысячи мелких мешей → десятки крупных (главный выигрыш по draw call'ам на телефонах)
+    if (!location.search.includes('nomerge')) {
+      const st = optimizeWorld(w)
+      if (location.search.includes('debug')) console.info(`[optimize] ${id}: ${st.meshesBefore} → ${st.meshesAfter} мешей за ${st.ms.toFixed(0)} мс`)
+    }
     this.worlds[id] = w
     w.group.visible = false
     this.scene.add(w.group)
@@ -1051,7 +1075,7 @@ export class Game {
   private onResize = () => {
     const w = Math.max(1, this.container.clientWidth)
     const h = Math.max(1, this.container.clientHeight)
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+    this.renderer.setPixelRatio(this.targetPixelRatio())
     this.renderer.setSize(w, h)
     const aspect = w / h
     this.camera.aspect = aspect
@@ -1284,6 +1308,16 @@ export class Game {
       const dx = this.pos.x - n.pos.x
       const dz = this.pos.z - n.pos.z
       const d = Math.hypot(dx, dz)
+      // далёкие жители не рисуются и не анимируются — это десятки draw call'ов
+      const far = d > 64 && !talkingToMe
+      if (rig.root.visible === far) rig.root.visible = !far
+      if (far) {
+        rig.root.position.set(n.pos.x, n.pos.y, n.pos.z)
+        n.plate.visible = false
+        n.chat?.forEach((b) => (b.visible = false))
+        n.bubbles.forEach((set) => set.forEach((b) => (b.visible = false)))
+        continue
+      }
       if (Math.abs(this.pos.y - n.pos.y) < 3 && d < (def.range ?? 3.6) && d < nd && play && !this.teleporting && !this.cut) {
         nearest = n
         nd = d
@@ -2027,11 +2061,71 @@ export class Game {
     if (this.disposed) return
     this.raf = requestAnimationFrame(this.loop)
     const nowMs = performance.now()
-    const dt = Math.min((nowMs - this.last) / 1000, 0.05)
+    const raw = nowMs - this.last
+    // потолок ~60 кадров/с: на экранах 120–144 Гц не жжём батарею и не греем телефон
+    if (raw < 12) return
+    const dt = Math.min(raw / 1000, 0.05)
     this.last = nowMs
     this.time += dt
     this.update(dt)
     this.renderer.render(this.scene, this.camera)
+    this.trackPerf(raw)
+  }
+
+  // ---------------------------------------------------------------- адаптивное разрешение
+  /** доля от «полного» разрешения: падает при просадках FPS и медленно возвращается */
+  private resScale = 1
+  private resCeil = 1
+  private perfAcc = 0
+  private perfN = 0
+  private perfCool = 2
+  private perfGood = 0
+  private perfShadowCut = false
+
+  private targetPixelRatio() {
+    return Math.max(0.5, Math.min(window.devicePixelRatio || 1, Q.maxDpr) * this.resScale)
+  }
+  private applyRes() {
+    this.renderer.setPixelRatio(this.targetPixelRatio())
+    this.renderer.setSize(Math.max(1, this.container.clientWidth), Math.max(1, this.container.clientHeight))
+  }
+  private trackPerf(ms: number) {
+    if (ms > 250 || this.mode === 'title' && this.time < 3) return // загрузка, смена вкладки
+    this.perfAcc += ms
+    if (++this.perfN < 45) return
+    const avg = this.perfAcc / this.perfN
+    this.perfAcc = 0
+    this.perfN = 0
+    if (this.perfCool > 0) {
+      this.perfCool--
+      return
+    }
+    const lo = Q.minScale
+    if (avg > 21.5) {
+      this.perfGood = 0
+      if (this.resScale > lo + 0.001) {
+        const from = this.resScale
+        this.resScale = Math.max(lo, this.resScale - (avg > 30 ? 0.2 : 0.1))
+        this.resCeil = Math.min(this.resCeil, from - 0.05)
+        this.applyRes()
+        this.perfCool = 2
+      } else if (avg > 25 && !this.perfShadowCut && this.sun.castShadow) {
+        // совсем тяжело: отключаем тени целиком
+        this.perfShadowCut = true
+        this.sun.castShadow = false
+        this.perfCool = 3
+      }
+    } else if (avg < 15.8) {
+      // запас по времени кадра — аккуратно возвращаем резкость (не выше уровня, на котором уже тормозило)
+      if (++this.perfGood >= 6 && this.resScale < Math.min(1, this.resCeil) - 0.001) {
+        this.perfGood = 0
+        this.resScale = Math.min(1, this.resCeil, this.resScale + 0.1)
+        this.applyRes()
+        this.perfCool = 1
+      }
+      // потолок медленно «оттаивает»: единичные просадки не должны держать низкое разрешение вечно
+      if (this.perfGood >= 6) this.resCeil = Math.min(1, this.resCeil + 0.05)
+    }
   }
 
   private addCamOff(d: number) {
@@ -2290,9 +2384,22 @@ export class Game {
     }
     // небо следует за камерой
     this.world.sky.position.copy(this.camera.position)
-    // тень следует за игроком
-    this.sun.position.set(this.pos.x + 32, this.pos.y + 52, this.pos.z + 24)
-    this.sun.target.position.copy(this.pos)
+    // тень следует за игроком, но шагами ровно в один тексел карты теней — иначе края теней «плывут» и мерцают
+    const tx = this.pos.x
+    const ty = this.pos.y
+    const tz = this.pos.z
+    const texel = (2 * Q.shadowArea) / Q.shadowSize
+    const ax = SUN_RIGHT.x
+    const az = SUN_RIGHT.z
+    const px = tx * ax + tz * az
+    const py = tx * SUN_UP.x + ty * SUN_UP.y + tz * SUN_UP.z
+    const dx = Math.round(px / texel) * texel - px
+    const dy = Math.round(py / texel) * texel - py
+    const sx = tx + ax * dx + SUN_UP.x * dy
+    const sy = ty + SUN_UP.y * dy
+    const sz = tz + az * dx + SUN_UP.z * dy
+    this.sun.position.set(sx + SUN_OFF.x, sy + SUN_OFF.y, sz + SUN_OFF.z)
+    this.sun.target.position.set(sx, sy, sz)
     this.sun.target.updateMatrixWorld()
   }
 

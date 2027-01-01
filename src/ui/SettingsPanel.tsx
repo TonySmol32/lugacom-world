@@ -204,7 +204,7 @@ export function SettingsPanel({ settings, onChange, fs, inputMode, padStyle, has
   const valCls = 'w-14 shrink-0 text-right text-base tabular-nums text-[#ffd93b]'
 
   return (
-    <div className="anim-pop pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-[#0c0838]/60 p-2 backdrop-blur-sm sm:p-4">
+    <div className="anim-pop pointer-events-auto absolute inset-0 z-30 flex items-center justify-center bg-[#0c0838]/78 p-2 sm:p-4">
       <div
         className="relative flex max-h-[96vh] w-[min(96vw,680px)] flex-col overflow-hidden rounded-[28px] border-[5px] border-white bg-[#120c46]/95 shadow-2xl"
         role="dialog"

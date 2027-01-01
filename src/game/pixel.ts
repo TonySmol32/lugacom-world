@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { Q } from './quality'
 
 /** Рисует текстуру попиксельно (без сглаживания) + лёгкий шум яркости, как «воксели» на референсе */
 export function pixelTexture(
@@ -38,7 +39,7 @@ export function pixelTexture(
   t.magFilter = THREE.NearestFilter
   t.minFilter = THREE.LinearMipmapLinearFilter
   t.colorSpace = THREE.SRGBColorSpace
-  t.anisotropy = 4
+  t.anisotropy = Q.aniso
   return t
 }
 

@@ -166,9 +166,9 @@ export function buildQuest(ctx: QuestCtx): QuestApi {
       const pg = new THREE.Group()
       pg.position.set(px, 0, pz)
       group.add(pg)
-      mesh(new THREE.CylinderGeometry(T.pr, T.pr * 0.82, 0.5, 18), 0x9a6a44, 0, top - 0.25, 0, pg, { flat: true })
-      mesh(new THREE.CylinderGeometry(T.pr + 0.08, T.pr + 0.08, 0.1, 18), cols[i % cols.length], 0, top - 0.05, 0, pg, { flat: true, plain: true })
-      mesh(new THREE.CylinderGeometry(T.pr - 0.35, T.pr - 0.35, 0.04, 18), 0xf4efe0, 0, top + 0.01, 0, pg, { plain: true })
+      mesh(new THREE.CylinderGeometry(T.pr, T.pr * 0.82, 0.5, 18), 0x9a6a44, 0, top - 0.31, 0, pg, { flat: true }) // верх на 6 см ниже цветного диска — без z-fighting
+      mesh(new THREE.CylinderGeometry(T.pr + 0.08, T.pr + 0.08, 0.1, 18), cols[i % cols.length], 0, top - 0.07, 0, pg, { flat: true, plain: true })
+      mesh(new THREE.CylinderGeometry(T.pr - 0.35, T.pr - 0.35, 0.04, 18), 0xf4efe0, 0, top - 0.01, 0, pg, { plain: true })
       for (let k = 0; k < 8; k++) {
         const b = (k / 8) * Math.PI * 2
         mesh(new THREE.SphereGeometry(0.09, 6, 5), 0xfff0a0, Math.cos(b) * (T.pr - 0.1), top + 0.08, Math.sin(b) * (T.pr - 0.1), pg, { emissive: 0xffe070, ei: 1, plain: true }).castShadow = false
@@ -201,7 +201,7 @@ export function buildQuest(ctx: QuestCtx): QuestApi {
     box(w + 0.8, 0.32, d + 0.8, 0xc2552e, 0, top - 0.16, 0, g)
     // «мишень» для приземления
     ;[[1.5, 0xe53935], [1.1, 0xffffff], [0.7, 0xe53935], [0.3, GOLD]].forEach(([r, c], i) => {
-      mesh(new THREE.CylinderGeometry(r as number, r as number, 0.02, 24), c as number, 0, top + 0.012 + i * 0.004, -0.2, g, { plain: true }).castShadow = false
+      mesh(new THREE.CylinderGeometry(r as number, r as number, 0.02, 24), c as number, 0, top + 0.014 + i * 0.014, -0.2, g, { plain: true }).castShadow = false
     })
     // дымоход
     box(0.95, 1.7, 0.95, 0xa8503a, w / 2 - 0.9, top + 0.85, -d / 2 + 0.85, g)
@@ -239,7 +239,7 @@ export function buildQuest(ctx: QuestCtx): QuestApi {
     box(0.16, 2.0, 0.16, WOOD, 0, 1.0, 0, sign)
     box(2.5, 0.9, 0.12, 0x4a2a14, 0, 2.05, 0.04, sign)
     const sp = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 0.72), new THREE.MeshBasicMaterial({ map: woodSignTexture('ПРЫГАЙ НА ГРИБ!', 520, 164, 62, '#ffe9a8') }))
-    sp.position.set(0, 2.05, 0.11)
+    sp.position.set(0, 2.05, 0.13)
     sign.add(sp)
     const sw = { x: R.x + 3.3 * Math.cos(R.rot) + (d / 2 + 3.4) * Math.sin(R.rot), z: R.z - 3.3 * Math.sin(R.rot) + (d / 2 + 3.4) * Math.cos(R.rot) }
     addSolidCyl(sw.x, sw.z, 0.25)
@@ -337,10 +337,10 @@ export function buildQuest(ctx: QuestCtx): QuestApi {
     }
     box(5.8, 0.4, 0.4, 0x6b4423, 0, 4.5, gz, g)
     const board = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 0.8), new THREE.MeshBasicMaterial({ map: woodSignTexture('ДОМИК ФИЛИНА', 700, 164, 80, '#ffe9a8', '#2b2090') }))
-    board.position.set(0, 3.7, gz + 0.04)
+    board.position.set(0, 3.7, gz + 0.06)
     g.add(board)
     const board2 = board.clone()
-    board2.position.z = gz - 0.04
+    board2.position.z = gz - 0.06
     board2.rotation.y = Math.PI
     g.add(board2)
     box(3.6, 0.9, 0.08, 0x4a2a14, 0, 3.7, gz, g)
@@ -375,7 +375,11 @@ export function buildQuest(ctx: QuestCtx): QuestApi {
       }
     colliders.push({ type: 'box', x: D.x, z: D.z, hw: D.hw, hd: D.hd, top: DECK_Y, solid: false })
     // перила по периметру (кроме прохода к лестнице)
+    const placed = new Set<string>()
     const post = (x: number, z: number, i: number) => {
+      const pk = `${Math.round(x * 10)}|${Math.round(z * 10)}`
+      if (placed.has(pk)) return // в углах рельсы сходятся: второй столб на том же месте мерцал бы другим цветом шара
+      placed.add(pk)
       box(0.18, 1.1, 0.18, WOOD, x, DECK_Y + 0.55, z, g)
       const cc = [0xe53935, 0xffffff, 0x1f66e5][i % 3]
       mesh(new THREE.SphereGeometry(0.15, 8, 6), cc, x, DECK_Y + 1.2, z, g, { emissive: cc, ei: 0.2, plain: true })
@@ -442,7 +446,7 @@ export function buildQuest(ctx: QuestCtx): QuestApi {
     rw.rotation.x = Math.PI / 2
     // вывеска над дверью
     const sg = new THREE.Mesh(new THREE.PlaneGeometry(3.3, 0.74), new THREE.MeshBasicMaterial({ map: woodSignTexture('ФИЛИН', 560, 124, 92, '#ffe9a8', '#2b2090') }))
-    sg.position.set(0, WH - 0.45, H.hd + 0.02)
+    sg.position.set(0, WH - 0.45, H.hd + 0.035)
     walls.add(sg)
     // фонарики у двери
     for (const sx of [-1, 1]) {
@@ -498,7 +502,7 @@ export function buildQuest(ctx: QuestCtx): QuestApi {
     I.position.set(0, DECK_Y, 0)
     // ковёр
     for (const [r, c] of [[2.3, 0xe53935], [1.9, 0xffffff], [1.5, 0xe53935], [1.1, 0xffd84a]] as [number, number][]) {
-      mesh(new THREE.CylinderGeometry(r, r, 0.03, 28), c, OWL_SPOT.x, 0.02 + (2.3 - r) * 0.01, OWL_SPOT.z + 2.2, I, { plain: true }).castShadow = false
+      mesh(new THREE.CylinderGeometry(r, r, 0.03, 28), c, OWL_SPOT.x, 0.02 + (2.3 - r) * 0.035, OWL_SPOT.z + 2.2, I, { plain: true }).castShadow = false
     }
     // кресло, в котором «сидит» Филин
     const cz = OWL_SPOT.z - 0.15

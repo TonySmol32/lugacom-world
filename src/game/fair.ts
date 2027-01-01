@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { box, clamp, mat, mesh, rng, smooth } from './materials'
 import { PacketField, glowTexture } from './packets'
 import { FONT, buildComputer, hash, woodSignTexture, type Collider, type CrateHit, type World } from './level'
+import { terrainTiles } from './tiles'
 import { OccluderFader } from './camFade'
 import { buildQuest } from './fairQuest'
 import { awningTexture, candyTexture, css, keyCrateTexture, patternTexture } from './fairTex'
@@ -526,9 +527,8 @@ export function buildFair(): World {
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
     geo.computeVertexNormals()
-    const m = new THREE.Mesh(geo, mat(0xffffff, { vertexColors: true, flat: true }))
-    m.receiveShadow = true
-    group.add(m)
+    // рельеф режем на плитки 4×4: то, что не попало в кадр, не рисуется
+    group.add(terrainTiles(geo, N, N, 4, 4, mat(0xffffff, { vertexColors: true, flat: true })))
   }
 
   // ---------------- брусчатка, дорожки, сцена ----------------
@@ -956,6 +956,7 @@ export function buildFair(): World {
       m.position.set(x, base + 0.65, z)
       m.rotation.y = rot
       m.castShadow = m.receiveShadow = true
+      m.userData.noMerge = true // ящики разбиваются — прячутся по одному
       group.add(m)
       const idx = crates.length
       const col: Collider = { type: 'box', x, z, hw: 0.68, hd: 0.68, rot, top: base + 1.3, bottom: base, solid: true, crate: idx }

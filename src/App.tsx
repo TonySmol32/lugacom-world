@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Game, type DialogState, type MarkerState, type ProgressState, type PromptState, type QuestState } from './game/Game'
 import { MUSIC_BASE } from './game/audio'
 import type { InputMode, PadStyle } from './game/input'
@@ -62,10 +62,30 @@ function KeyIcon({ got }: { got: boolean }) {
   )
 }
 
+/** Мини-хранилище: часто меняющиеся данные (маркер цели, текст диалога) обновляют только свой компонент, а не всё приложение */
+class Store<T> {
+  private v: T
+  private subs = new Set<() => void>()
+  constructor(init: T) {
+    this.v = init
+  }
+  set = (v: T) => {
+    this.v = v
+    this.subs.forEach((f) => f())
+  }
+  get = () => this.v
+  subscribe = (f: () => void) => {
+    this.subs.add(f)
+    return () => {
+      this.subs.delete(f)
+    }
+  }
+}
+
 /** Маркер цели: над целью — плашка со стрелкой вниз, если цель за краем экрана — стрелка у края, указывающая направление */
-function GoalMarker({ m }: { m: MarkerState }) {
+const GoalMarker = memo(function GoalMarker({ m }: { m: MarkerState }) {
   return (
-    <div className="pointer-events-none absolute z-[19]" style={{ left: m.x, top: m.y, transform: 'translate(-50%, -50%)' }} aria-hidden>
+    <div className="pointer-events-none absolute left-0 top-0 z-[19] will-change-transform" style={{ transform: `translate3d(${m.x}px, ${m.y}px, 0) translate(-50%, -50%)` }} aria-hidden>
       {m.onScreen ? (
         <div className="anim-marker flex flex-col items-center">
           <div className="flex items-center gap-2 whitespace-nowrap rounded-full border-4 border-[#1d1458] bg-[#ffd93b] px-3 py-0.5 text-sm text-[#2b2090] shadow-xl sm:text-base">
@@ -88,6 +108,47 @@ function GoalMarker({ m }: { m: MarkerState }) {
           </div>
         </div>
       )}
+    </div>
+  )
+})
+
+function MarkerLayer({ store }: { store: Store<MarkerState | null> }) {
+  const m = useSyncExternalStore(store.subscribe, store.get)
+  return m ? <GoalMarker m={m} /> : null
+}
+
+function DialogView({ store, cutscene, touch, pad, L, onAdvance }: { store: Store<DialogState | null>; cutscene: boolean; touch: boolean; pad: boolean; L: { a: string; x: string }; onAdvance: () => void }) {
+  const dialog = useSyncExternalStore(store.subscribe, store.get)
+  if (!dialog) return null
+  return (
+    <div
+      className="anim-pop absolute left-1/2 z-[27] w-[min(94vw,820px)] -translate-x-1/2 cursor-pointer"
+      style={{
+        transform: 'translateX(-50%)',
+        bottom: cutscene ? `calc(${BAR} + 10px)` : 'max(10px, calc(env(safe-area-inset-bottom) + 6px))',
+      }}
+      onClick={onAdvance}
+    >
+      <div
+        className="relative z-10 mb-[-14px] ml-6 inline-block rounded-full border-4 border-white px-4 py-0.5 text-[#1d1458] shadow-lg"
+        style={{ background: dialog.color, fontSize: 'clamp(14px, min(4.2vw, 4.4vh), 22px)' }}
+      >
+        {dialog.species} {dialog.name}
+      </div>
+      <div className="relative rounded-[28px] border-[5px] border-white bg-[#120c46]/95 px-5 pb-4 pt-6 shadow-2xl">
+        <p className="min-h-[3.6em] font-extrabold leading-snug text-white" style={{ fontSize: 'clamp(15px, min(4.4vw, 4.8vh), 26px)' }}>
+          {dialog.shown}
+          <span className="invisible">{dialog.full.slice(dialog.shown.length)}</span>
+        </p>
+        <div className="mt-1 flex items-center justify-between text-sm text-white/60">
+          <span>
+            {dialog.page} / {dialog.pages}
+          </span>
+          <span className={`text-[#ffd93b] ${dialog.done ? 'anim-blink' : 'opacity-40'}`}>
+            {touch ? 'коснись' : pad ? `${L.a} / ${L.x}` : 'E / Пробел'} ▼
+          </span>
+        </div>
+      </div>
     </div>
   )
 }
@@ -184,7 +245,7 @@ function Joystick({ game }: { game: Game }) {
       )}
       {st && (
         <div
-          className="pointer-events-none absolute rounded-full border-4 border-white/60 bg-white/15 backdrop-blur-[2px]"
+          className="pointer-events-none absolute rounded-full border-4 border-white/60 bg-white/15"
           style={{ width: st.R * 2, height: st.R * 2, left: st.ox - st.R, top: st.oy - st.R }}
         >
           <div
@@ -343,12 +404,13 @@ export default function App() {
   const gameRef = useRef<Game | null>(null)
   const [game, setGame] = useState<Game | null>(null)
   const [started, setStarted] = useState(false)
-  const [dialog, setDialog] = useState<DialogState | null>(null)
+  const [dialog, setDialog] = useState(false)
+  const dialogStore = useRef(new Store<DialogState | null>(null)).current
+  const markerStore = useRef(new Store<MarkerState | null>(null)).current
   const [prompt, setPrompt] = useState<PromptState | null>(null)
   const [progress, setProgress] = useState<ProgressState>({ bits: 0, total: 0, pct: 0, packets: 0, level: 'forest', levelName: 'Лес Интернета' })
   const [toast, setToast] = useState<{ msg: string; id: number } | null>(null)
   const [quest, setQuest] = useState<QuestState | null>(null)
-  const [marker, setMarker] = useState<MarkerState | null>(null)
   const [fade, setFade] = useState({ alpha: 0, ms: 0 })
   const [curtain, setCurtain] = useState({ alpha: 0, ms: 0 })
   const [cutscene, setCutscene] = useState(false)
@@ -377,10 +439,13 @@ export default function App() {
   useEffect(() => {
     if (!mountRef.current) return
     const g = new Game(mountRef.current, {
-      onDialog: setDialog,
+      onDialog: (d) => {
+        dialogStore.set(d)
+        setDialog(!!d)
+      },
       onPrompt: setPrompt,
       onQuest: setQuest,
-      onMarker: setMarker,
+      onMarker: markerStore.set,
       onProgress: (p) => {
         setProgress(p)
         if (lastPackets.current >= 0 && p.packets > lastPackets.current) setPulse((x) => x + 1)
@@ -398,12 +463,13 @@ export default function App() {
       onExit: () => {
         busy.current = false
         setStarted(false)
-        setDialog(null)
+        dialogStore.set(null)
+        setDialog(false)
         setPrompt(null)
         setToast(null)
         setCard(null)
         setCutscene(false)
-        setMarker(null)
+        markerStore.set(null)
         setCurtain({ alpha: 0, ms: 0 })
         setMenuTick((t) => t + 1)
       },
@@ -428,7 +494,7 @@ export default function App() {
       if (toastTimer.current) window.clearTimeout(toastTimer.current)
       if (cardTimer.current) window.clearTimeout(cardTimer.current)
     }
-  }, [])
+  }, [dialogStore, markerStore])
 
   // поворот экрана / раскладка меню
   useEffect(() => {
@@ -633,7 +699,7 @@ export default function App() {
           )}
 
           {!touch && !dialog && !cutscene && (
-            <div className="pointer-events-none absolute bottom-3 left-3 hidden rounded-2xl bg-black/35 px-4 py-2 text-[13px] leading-relaxed text-white/90 backdrop-blur-sm md:block">
+            <div className="pointer-events-none absolute bottom-3 left-3 hidden rounded-2xl bg-black/35 px-4 py-2 text-[13px] leading-relaxed text-white/90 md:block">
               {pad ? (
                 <>
                   <b className={key}>Левый стик</b> — бег &nbsp;·&nbsp; <b className={key}>{padStyle === 'ps' ? 'R2' : 'RT'} / {padStyle === 'ps' ? 'L3' : 'LS'}</b> — спринт &nbsp;·&nbsp;{' '}
@@ -688,7 +754,7 @@ export default function App() {
             </div>
           )}
 
-          {marker && !dialog && !cutscene && <GoalMarker m={marker} />}
+          {!dialog && !cutscene && <MarkerLayer store={markerStore} />}
 
           {prompt && !dialog && !touch && (
             <button
@@ -709,37 +775,7 @@ export default function App() {
             </div>
           )}
 
-          {dialog && (
-            <div
-              className="anim-pop absolute left-1/2 z-[27] w-[min(94vw,820px)] -translate-x-1/2 cursor-pointer"
-              style={{
-                transform: 'translateX(-50%)',
-                bottom: cutscene ? `calc(${BAR} + 10px)` : 'max(10px, calc(env(safe-area-inset-bottom) + 6px))',
-              }}
-              onClick={() => gameRef.current?.interact()}
-            >
-              <div
-                className="relative z-10 mb-[-14px] ml-6 inline-block rounded-full border-4 border-white px-4 py-0.5 text-[#1d1458] shadow-lg"
-                style={{ background: dialog.color, fontSize: 'clamp(14px, min(4.2vw, 4.4vh), 22px)' }}
-              >
-                {dialog.species} {dialog.name}
-              </div>
-              <div className="relative rounded-[28px] border-[5px] border-white bg-[#120c46]/90 px-5 pb-4 pt-6 shadow-2xl backdrop-blur-sm">
-                <p className="min-h-[3.6em] font-extrabold leading-snug text-white" style={{ fontSize: 'clamp(15px, min(4.4vw, 4.8vh), 26px)' }}>
-                  {dialog.shown}
-                  <span className="invisible">{dialog.full.slice(dialog.shown.length)}</span>
-                </p>
-                <div className="mt-1 flex items-center justify-between text-sm text-white/60">
-                  <span>
-                    {dialog.page} / {dialog.pages}
-                  </span>
-                  <span className={`text-[#ffd93b] ${dialog.done ? 'anim-blink' : 'opacity-40'}`}>
-                    {touch ? 'коснись' : pad ? `${L.a} / ${L.x}` : 'E / Пробел'} ▼
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
+          <DialogView store={dialogStore} cutscene={cutscene} touch={touch} pad={pad} L={L} onAdvance={() => gameRef.current?.interact()} />
 
           {touch && game && !dialog && !cutscene && <TouchControls game={game} prompt={prompt} />}
         </>

@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { box, mesh } from './materials'
+import { optimizeRig } from './optimize'
 
 export type Kind = 'fox' | 'owl' | 'frog' | 'rabbit' | 'bear' | 'cat' | 'dog' | 'mouse'
 
@@ -406,6 +407,7 @@ export function createAnimal(kind: Kind, o: Outfit = {}): AnimalRig {
   root.traverse((ob) => {
     if ((ob as THREE.Mesh).isMesh) ob.castShadow = true
   })
+  optimizeRig(root, [body, head, armL, armR, ...legs, tail])
   root.scale.setScalar(s.scale)
   const height = (s.legH + s.torsoH + s.headH + 0.5) * s.scale
   return { root, body, head, armL, armR, legs, tail, kind, height }

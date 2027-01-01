@@ -1,6 +1,8 @@
 import * as THREE from 'three'
+import { Q } from './quality'
 import { box, clamp, lerp, mat, mesh, rng, smooth } from './materials'
 import { taperGeo } from './pixel'
+import { terrainTiles } from './tiles'
 import { PacketField, glowTexture } from './packets'
 import type { OccluderFader } from './camFade'
 import type { QuestApi } from './fairQuest'
@@ -198,7 +200,7 @@ export function canvasTexture(w: number, h: number, draw: (g: CanvasRenderingCon
   draw(g)
   const t = new THREE.CanvasTexture(c)
   t.colorSpace = THREE.SRGBColorSpace
-  t.anisotropy = 4
+  t.anisotropy = Q.aniso
   // перерисовать, когда загрузится шрифт
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     document.fonts.ready.then(() => {
@@ -243,7 +245,7 @@ export function hash(x: number, z: number) {
 }
 
 // ---------------------------------------------------------------- рельеф
-function buildTerrain(dirtSpots: { x: number; z: number; r: number }[]): THREE.Mesh {
+function buildTerrain(dirtSpots: { x: number; z: number; r: number }[]): THREE.Object3D {
   const SX = 100
   const SZ = 340
   const NX = 80
@@ -298,9 +300,8 @@ function buildTerrain(dirtSpots: { x: number; z: number; r: number }[]): THREE.M
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3))
   geo.computeVertexNormals()
-  const m = new THREE.Mesh(geo, mat(0xffffff, { vertexColors: true, flat: true }))
-  m.receiveShadow = true
-  return m
+  // режем на плитки, чтобы не рисовать рельеф за кадром
+  return terrainTiles(geo, NX, NZ, 2, 8, mat(0xffffff, { vertexColors: true, flat: true }))
 }
 
 // ---------------------------------------------------------------- домик
@@ -545,7 +546,7 @@ export function buildComputer(opts: ComputerOpts = {}) {
   // клавиатура и мышь
   box(1.3, 0.07, 0.44, BEIGE_D, -0.15, 1.12, 0.52, g)
   for (let r = 0; r < 3; r++) box(1.18, 0.035, 0.08, r === 1 ? 0xffffff : 0xf6f1e4, -0.15, 1.165, 0.4 + r * 0.11, g, { plain: true })
-  box(0.5, 0.035, 0.08, 0xffffff, -0.2, 1.165, 0.65, g, { plain: true })
+  box(0.5, 0.035, 0.08, 0xffffff, -0.2, 1.175, 0.65, g, { plain: true })
   box(0.2, 0.08, 0.3, BEIGE, 0.95, 1.12, 0.52, g)
   box(0.02, 0.02, 0.5, NAVY, 0.95, 1.1, 0.12, g, { plain: true })
   // системник
@@ -697,6 +698,7 @@ export function buildComputer(opts: ComputerOpts = {}) {
     }
     bits.instanceMatrix.needsUpdate = true
   }
+  g.userData.noMerge = true // компьютер «живой»: экран, кольцо, лучи
   return { g, update, setOn: (v: boolean) => (onTarget = v ? 1 : 0), setSub: (v: string) => (sub = v), setTitle: (v: string) => (title = v), padOffset: PAD_Z }
 }
 
