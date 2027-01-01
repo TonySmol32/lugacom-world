@@ -338,6 +338,8 @@ export interface RaccoonAnim {
   lookUp?: number
   /** испуг / удивление: руки приподняты, рот открыт */
   alarmed?: boolean
+  /** вращение-удар на земле: руки разведены в стороны */
+  spinning?: boolean
 }
 
 export function animateRaccoon(rig: RaccoonRig, a: RaccoonAnim) {
@@ -360,6 +362,13 @@ export function animateRaccoon(rig: RaccoonRig, a: RaccoonAnim) {
     arz = -(2.65 + Math.sin(a.t * 13 + 1.6) * 0.3)
     alx = 0.1
     arx = 0.1
+  } else if (a.spinning) {
+    lx = 0.45
+    rx = -0.45
+    alz = 1.75
+    arz = -1.75
+    alx = 0
+    arx = 0
   } else if (a.pounding) {
     lx = 0.3
     rx = -0.3
@@ -437,6 +446,7 @@ export function animateRaccoon(rig: RaccoonRig, a: RaccoonAnim) {
   if (a.cheering) jawTarget = 0.62 + Math.sin(a.t * 13) * 0.1
   else if (a.talking) jawTarget = 0.2 + Math.abs(Math.sin(a.t * 12)) * 0.4
   else if (a.alarmed) jawTarget = 0.5
+  else if (a.spinning) jawTarget = 0.45
   else if (!a.grounded) jawTarget = 0.42
   else if (a.speed > 0.5) jawTarget = 0.1
   rig.jawOpen = lerp(rig.jawOpen, jawTarget)

@@ -6,6 +6,7 @@ import { terrainTiles } from './tiles'
 import { PacketField, glowTexture } from './packets'
 import type { OccluderFader } from './camFade'
 import type { QuestApi } from './fairQuest'
+import type { TrailApi } from './trail'
 
 // =====================================================================
 //  Коридорный уровень «Лес Интернета»
@@ -109,9 +110,13 @@ export interface Collider {
   profile?: (d: number) => number
   /** номер разбиваемого ящика */
   crate?: number
+  /** движущаяся платформа: на сколько сдвинулась за этот кадр (герой, стоящий на ней, едет вместе) */
+  carry?: { dx: number; dz: number }
+  /** этот коллайдер — тело моба (вируса) */
+  mob?: unknown
 }
 
-export type LevelId = 'forest' | 'fair'
+export type LevelId = 'forest' | 'fair' | 'trail'
 
 export interface CrateHit {
   x: number
@@ -143,7 +148,7 @@ export interface World {
   /** «круглые» препятствия для камеры, чтобы она не уезжала внутрь зданий */
   camBlockers: { x: number; z: number; r: number; top: number }[]
   /** точка появления игрока (чекпоинт / точка прибытия) */
-  spawnPoint: (i: number) => { x: number; z: number; facing: number }
+  spawnPoint: (i: number) => { x: number; z: number; facing: number; y?: number }
   /** компьютер-телепорт (только в учебном уровне) */
   computerPos: THREE.Vector3
   setComputerOn: (on: boolean) => void
@@ -163,6 +168,14 @@ export interface World {
   fader?: OccluderFader
   /** квест Филина (только ярмарка) */
   quest?: QuestApi
+  /** рыскание камеры вдоль пути (по умолчанию — изгиб тропы леса) */
+  camYawAt?: (s: number) => number
+  /** покадровое обновление механики (движущиеся платформы) — ДО физики героя */
+  tick?: (t: number, dt: number) => void
+  /** герой приземлился на гриб-батут (сила 1 — обычный прыжок) */
+  onBounce?: (c: Collider, power: number, px: number, pz: number) => void
+  /** всё, что нужно сюжетному уровню «Тропа Филина» */
+  trail?: TrailApi
 }
 
 // ---------------------------------------------------------------- текстуры
@@ -404,7 +417,7 @@ function buildHouse(): THREE.Group {
 }
 
 // ---------------------------------------------------------------- роутер-чекпоинт
-function buildRouter() {
+export function buildRouter() {
   const g = new THREE.Group()
   // постамент с табличкой
   box(2.0, 0.9, 1.3, 0xb8bdd6, 0, 0.45, 0, g)
@@ -700,6 +713,83 @@ export function buildComputer(opts: ComputerOpts = {}) {
   }
   g.userData.noMerge = true // компьютер «живой»: экран, кольцо, лучи
   return { g, update, setOn: (v: boolean) => (onTarget = v ? 1 : 0), setSub: (v: string) => (sub = v), setTitle: (v: string) => (title = v), padOffset: PAD_Z }
+}
+
+// ---------------------------------------------------------------- грибы-батуты
+// шляпка — купол: отскок от ВСЕЙ шляпки, а не только от центра
+export const CAP_R = 2.6
+const CAP_Y0 = 0.62
+const CAP_H = 0.85
+export const MUSHROOM_TOP = CAP_Y0 + CAP_H
+export const domeY = (r: number) => CAP_Y0 + CAP_H * Math.sqrt(Math.max(0, 1 - (r / CAP_R) ** 2))
+let capGeoCache: THREE.LatheGeometry | null = null
+function capGeometry() {
+  if (capGeoCache) return capGeoCache
+  const capPts: THREE.Vector2[] = [new THREE.Vector2(0.5, CAP_Y0 + 0.05), new THREE.Vector2(CAP_R * 0.88, CAP_Y0 - 0.12)]
+  for (let i = 0; i <= 16; i++) {
+    const a = (1 - i / 16) * (Math.PI / 2)
+    capPts.push(new THREE.Vector2(Math.sin(a) * CAP_R, CAP_Y0 + Math.cos(a) * CAP_H))
+  }
+  capGeoCache = new THREE.LatheGeometry(capPts, 28)
+  return capGeoCache
+}
+
+/** гриб-батут: ножка, шляпка, пятнышки + коллайдер-купол. Группа «живая» (пружинит), поэтому не склеивается */
+export function spawnMushroom(parent: THREE.Object3D, colliders: Collider[], x: number, gy: number, z: number) {
+  const g = new THREE.Group()
+  g.position.set(x, gy, z)
+  g.userData.noMerge = true
+  mesh(new THREE.CylinderGeometry(0.55, 0.8, 1.1, 10), 0xfff0dc, 0, 0.55, 0, g)
+  mesh(capGeometry(), 0xff4f9e, 0, 0, 0, g, { emissive: 0xff2f7e, ei: 0.25, side: THREE.DoubleSide })
+  // пятнышки на шляпке; жёлтое в центре — «батут»
+  const spot = (r: number, a: number, rad: number, col: number, em: number) => {
+    const sp = mesh(new THREE.SphereGeometry(rad, 8, 5), col, Math.cos(a) * r, domeY(r) + 0.02, Math.sin(a) * r, g, { emissive: em, ei: 0.35 })
+    sp.scale.y = 0.4
+  }
+  spot(0, 0, 0.6, 0xffe14a, 0xffc400)
+  for (let k = 0; k < 5; k++) spot(1.15, (k / 5) * Math.PI * 2 + 0.3, 0.27, 0xffffff, 0xffffff)
+  for (let k = 0; k < 8; k++) spot(1.95, (k / 8) * Math.PI * 2, 0.3, 0xffffff, 0xffffff)
+  parent.add(g)
+  const c: Collider = { type: 'cyl', x, z, r: CAP_R, top: gy + MUSHROOM_TOP, solid: true, bounce: 21, profile: (d) => gy + domeY(d) }
+  colliders.push(c)
+  return { g, c }
+}
+
+/** Пружинки грибов: когда на гриб прыгают, он приседает, отталкивает героя и пружинит обратно */
+export class MushroomSprings {
+  private items = new Map<Collider, { g: THREE.Group; x: number; v: number; dx: number; dz: number }>()
+  add(c: Collider, g: THREE.Group) {
+    this.items.set(c, { g, x: 0, v: 0, dx: 0, dz: 0 })
+  }
+  kick(c: Collider, power = 1, px = c.x, pz = c.z) {
+    const it = this.items.get(c)
+    if (!it) return
+    const dx = px - c.x
+    const dz = pz - c.z
+    const d = Math.hypot(dx, dz) || 1
+    it.dx = dx / d
+    it.dz = dz / d
+    // быстро приседает под героем, а потом выстреливает вверх и пружинит
+    it.x = 0.3 * power
+    it.v = 11 * power
+  }
+  update(dt: number) {
+    const h = Math.min(dt, 1 / 30)
+    for (const it of this.items.values()) {
+      if (it.x === 0 && it.v === 0) continue
+      it.v += (-300 * it.x - 9 * it.v) * h
+      it.x += it.v * h
+      if (Math.abs(it.x) < 0.002 && Math.abs(it.v) < 0.02) {
+        it.x = 0
+        it.v = 0
+        it.g.scale.set(1, 1, 1)
+        it.g.rotation.set(0, 0, 0)
+        continue
+      }
+      it.g.scale.set(1 + 0.2 * it.x, 1 - 0.34 * it.x, 1 + 0.2 * it.x)
+      it.g.rotation.set(it.dz * 0.11 * it.x, 0, -it.dx * 0.11 * it.x)
+    }
+  }
 }
 
 // ---------------------------------------------------------------- мир
@@ -1102,36 +1192,14 @@ export function buildWorld(): World {
     colliders.push({ type: 'cyl', x: p.x, z: p.z, r: r * 0.95, top: gy + 0.65, solid: true })
   })
 
-  // ---------------- грибы-батуты ----------------
-  // шляпка — купол: отскок от ВСЕЙ шляпки, а не только от центра
-  const CAP_R = 2.6
-  const CAP_Y0 = 0.62
-  const CAP_H = 0.85
-  const capPts: THREE.Vector2[] = [new THREE.Vector2(0.5, CAP_Y0 + 0.05), new THREE.Vector2(CAP_R * 0.88, CAP_Y0 - 0.12)]
-  for (let i = 0; i <= 16; i++) {
-    const a = (1 - i / 16) * (Math.PI / 2)
-    capPts.push(new THREE.Vector2(Math.sin(a) * CAP_R, CAP_Y0 + Math.cos(a) * CAP_H))
-  }
-  const capGeo = new THREE.LatheGeometry(capPts, 28)
-  const domeY = (r: number) => CAP_Y0 + CAP_H * Math.sqrt(Math.max(0, 1 - (r / CAP_R) ** 2))
+  // ---------------- грибы-батуты (с анимацией отталкивания) ----------------
+  const springs = new MushroomSprings()
   for (const mp of MUSHROOMS) {
     const { x, z } = toWorld(mp.s, mp.lat)
-    const gy = terrainHeight(x, z)
-    const g = new THREE.Group()
-    g.position.set(x, gy, z)
-    mesh(new THREE.CylinderGeometry(0.55, 0.8, 1.1, 10), 0xfff0dc, 0, 0.55, 0, g)
-    mesh(capGeo, 0xff4f9e, 0, 0, 0, g, { emissive: 0xff2f7e, ei: 0.25, side: THREE.DoubleSide })
-    // пятнышки на шляпке; жёлтое в центре — «батут»
-    const spot = (r: number, a: number, rad: number, col: number, em: number) => {
-      const sp = mesh(new THREE.SphereGeometry(rad, 8, 5), col, Math.cos(a) * r, domeY(r) + 0.02, Math.sin(a) * r, g, { emissive: em, ei: 0.35 })
-      sp.scale.y = 0.4
-    }
-    spot(0, 0, 0.6, 0xffe14a, 0xffc400)
-    for (let k = 0; k < 5; k++) spot(1.15, (k / 5) * Math.PI * 2 + 0.3, 0.27, 0xffffff, 0xffffff)
-    for (let k = 0; k < 8; k++) spot(1.95, (k / 8) * Math.PI * 2, 0.3, 0xffffff, 0xffffff)
-    group.add(g)
-    colliders.push({ type: 'cyl', x, z, r: CAP_R, top: gy + CAP_Y0 + CAP_H, solid: true, bounce: 21, profile: (d) => gy + domeY(d) })
+    const m = spawnMushroom(group, colliders, x, terrainHeight(x, z), z)
+    springs.add(m.c, m.g)
   }
+  updaters.push((_t, dt) => springs.update(dt))
 
   // ---------------- платформы вверх ----------------
   PLATFORMS.forEach((pl, i) => {
@@ -1360,6 +1428,7 @@ export function buildWorld(): World {
     resetCheckpoints: () => routers.forEach((r) => r.setActive(false, nowT)),
     smashCrates: () => [],
     onEnter: () => {},
+    onBounce: (c, power, px, pz) => springs.kick(c, power, px, pz),
     setDoorOpen: (v) => {
       if (houseDoor) houseDoor.rotation.y = -v * 1.8
     },

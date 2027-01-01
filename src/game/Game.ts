@@ -3,9 +3,12 @@ import { createRaccoon, animateRaccoon, type RaccoonRig } from './raccoon'
 import { createAnimal, type AnimalRig } from './animals'
 import { CHECKPOINTS, FINISH_S, GOAL, HOUSE_DOOR, buildWorld, pathYaw, toWorld, type Collider, type CrateHit, type LevelId, type World } from './level'
 import { buildFair } from './fair'
+import { buildTrail, GLADE_Y, TRAIL_END } from './trail'
+import { PixelFx, raccoonCloud } from './pixelFx'
+import { VIRUS, VirusMob } from './virus'
 import { optimizeWorld } from './optimize'
 import { Q, applyTier, qualityIsAuto, refineTier } from './quality'
-import { COMPUTER_TOAST, INTRO_LINES, NPCS, owlLines, type Line, type NpcDef, type OwlTag } from './dialogs'
+import { COMPUTER_TOAST, INTRO_LINES, NPCS, owlLines, TRAIL_CAKE_FOUND, TRAIL_CAKE_TAKEN, TRAIL_INTRO, TRAIL_MINIS, TRAIL_QUAKE, TRAIL_QUAKE2, TRAIL_SKY, type Line, type NpcDef, type OwlTag } from './dialogs'
 import { Particles } from './particles'
 import { GameAudio, MUSIC_BASE } from './audio'
 import { clamp, lerp, lerpAngle, makeTextSprite } from './materials'
@@ -88,6 +91,44 @@ export interface GameCallbacks {
   onCutscene?: (active: boolean) => void
   /** чёрный занавес поверх экрана: 0 — прозрачный, 1 — полностью чёрный */
   onCurtain?: (alpha: number, ms: number) => void
+  /** жизни героя (синие сердечки); null — прятать */
+  onHearts?: (h: { hp: number; max: number } | null) => void
+  /** текущая цель уровня */
+  onObjective?: (o: ObjectiveState | null) => void
+  /** героя ударило током */
+  onDamage?: () => void
+}
+
+/** Цель уровня «Тропа Филина» для плашки на экране */
+export interface ObjectiveState {
+  title: string
+  hint: string
+  count?: { n: number; of: number }
+}
+
+/** Сценка уровня «Тропа Филина» (землетрясение, дом, вирусы) */
+interface Seq {
+  id: 'quake' | 'house'
+  t: number
+  /** физика героя работает (он стоит на земле); иначе им рулит сценарий */
+  phys: boolean
+  skip: () => void
+  update?: (dt: number) => void
+  /** высота пола (для сценок без физики) */
+  floorY: number
+  walk?: { x: number; z: number; speed: number; done: () => void }
+  /** прыжок за тортом: время с начала, -1 — нет */
+  hop: number
+  hopY: number
+  alarmUntil: number
+}
+
+/** Состояние сюжетного уровня */
+interface TrailState {
+  quakeDone: boolean
+  houseDone: boolean
+  killed: number
+  hp: number
 }
 
 /** Состояние вступительной катсцены */
@@ -153,6 +194,8 @@ interface DialogRun {
   acc: number
   /** что случится по окончании разговора (квест Филина) */
   tag?: OwlTag
+  /** что сделать, когда реплики закончились (сценки) */
+  onEnd?: () => void
 }
 
 /** направление солнца и базис его «камеры» — для привязки теней к сетке текселей */
@@ -161,6 +204,8 @@ const SUN_L = SUN_OFF.clone().normalize()
 const SUN_RIGHT = new THREE.Vector3(0, 1, 0).cross(SUN_L).normalize()
 const SUN_UP = SUN_L.clone().cross(SUN_RIGHT).normalize()
 const STEP = 0.4
+/** длительность вращения-удара на земле, с */
+const SPIN_T = 0.5
 const PR = 0.42
 const detectTouch = () =>
   typeof window !== 'undefined' && (window.matchMedia?.('(pointer: coarse)').matches || 'ontouchstart' in window)
@@ -245,6 +290,26 @@ export class Game {
   private digitize = 0
   private tpT = 0
   private snapCam = false
+
+  // пиксели, атака, уровень «Тропа Филина»
+  private standing: Collider | null = null
+  private dead: { kind: 'water' | 'shock'; t: number; phase: 0 | 1 } | null = null
+  private playerFx = new PixelFx(raccoonCloud())
+  private atk = { t: -1, hit: new Set<VirusMob>() }
+  private atkCd = 0
+  private atkAngle = 0
+  private spinRing!: THREE.Mesh
+  private knock = { x: 0, z: 0 }
+  private hurtT = 0
+  private blinking = false
+  private seq: Seq | null = null
+  private sceneCam: { pos: THREE.Vector3; look: THREE.Vector3; kp: number; kl: number; snap: boolean } | null = null
+  private quake = 0
+  private quakeTarget = 0
+  private quakeDust = 0
+  private tr: TrailState | null = null
+  private viruses: VirusMob[] = []
+  private giantT = 0
 
   // спринт
   private sprintTouch = false
@@ -347,6 +412,13 @@ export class Game {
     this.scene.add(this.sun, this.sun.target)
 
     this.scene.add(this.particles.mesh)
+    this.scene.add(this.playerFx.mesh)
+    this.spinRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.72, 1, 40).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0xbffcff, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, toneMapped: false }),
+    )
+    this.spinRing.visible = false
+    this.scene.add(this.spinRing)
 
     this.rig = createRaccoon()
     this.rig.root.scale.setScalar(0.85)
@@ -391,7 +463,7 @@ export class Game {
   private getWorld(id: LevelId): World {
     let w = this.worlds[id]
     if (w) return w
-    w = id === 'forest' ? buildWorld() : buildFair()
+    w = id === 'forest' ? buildWorld() : id === 'fair' ? buildFair() : buildTrail()
     // тысячи мелких мешей → десятки крупных (главный выигрыш по draw call'ам на телефонах)
     if (!location.search.includes('nomerge')) {
       const st = optimizeWorld(w)
@@ -424,7 +496,7 @@ export class Game {
   private resetCamera() {
     const free = this.world.freeCam
     // на ярмарке камера встаёт за спину герою: в начале он смотрит на компьютер, с которого прибыл
-    this.camYaw = free ? this.facing + Math.PI : 1
+    this.camYaw = free ? this.facing + Math.PI : this.world.camYawAt ? this.world.camYawAt(0) : 1
     this.camOff = free ? this.camYaw : 0
     this.camPitch = free ? 0.4 : 0.36
     this.camDistTarget = free ? 9.4 : 8.8
@@ -433,6 +505,7 @@ export class Game {
   }
 
   private switchLevel(id: LevelId) {
+    if (this.level === 'trail' && id !== 'trail') this.clearTrail()
     this.applyLevel(id)
     this.checkpoint = 0
     this.levelBits = 0
@@ -578,6 +651,12 @@ export class Game {
     }
     this.dialog = null
     this.cb.onDialog(null)
+    this.abortDead()
+    if (this.level === 'trail') {
+      // сюжетный уровень не «замораживаем»: вернёмся на ярмарку, к компьютеру
+      this.switchLevel('fair')
+      this.world.setComputerOn(false)
+    }
     if (this.cut) {
       // не досмотрели катсцену — начинаем с чистого листа
       this.abortCutscene()
@@ -662,6 +741,23 @@ export class Game {
 
   /** пропустить катсцену: короткое затемнение и сразу в игру */
   skipCutscene() {
+    if (this.seq) {
+      if (this.seqSkipping) return
+      this.seqSkipping = true
+      this.cb.onCurtain?.(1, 260)
+      this.scheduled.length = 0
+      this.after(0.3, () => {
+        this.seqSkipping = false
+        const q = this.seq
+        if (!q) return
+        this.dialog = null
+        this.cb.onDialog(null)
+        this.scheduled.length = 0
+        q.skip()
+        this.cb.onCurtain?.(0, 500)
+      })
+      return
+    }
     const c = this.cut
     if (!c || c.skipping) return
     c.skipping = true
@@ -986,7 +1082,7 @@ export class Game {
       return
     }
     // в катсцене B — пропустить
-    if (this.cut) {
+    if (this.cut || this.seq) {
       if (f.poundPressed) this.skipCutscene()
       if (f.jumpHeld !== this.padJump) {
         this.padJump = f.jumpHeld
@@ -1041,6 +1137,33 @@ export class Game {
     this.pos.set(w.x, y ?? this.world.terrain(w.x, w.z), w.z)
     this.vel.set(0, 0, 0)
     this.camFocus.set(this.pos.x, this.pos.y + 1.2, this.pos.z)
+  }
+
+  /** для отладки: встать в точку мира */
+  debugAt(x: number, y: number, z: number, facing?: number) {
+    this.pos.set(x, y, z)
+    this.vel.set(0, 0, 0)
+    if (facing !== undefined) this.facing = facing
+    this.camFocus.set(x, y + 1.2, z)
+    this.snapCam = true
+  }
+  /** для отладки: войти на сюжетный уровень */
+  debugTrail() {
+    this.switchLevel('trail')
+    this.initTrail()
+  }
+  debugState() {
+    return { level: this.level, pos: this.pos.toArray().map((v) => +v.toFixed(2)), hp: this.tr?.hp, killed: this.tr?.killed, seq: this.seq?.id ?? null, dead: !!this.dead, cp: this.checkpoint, viruses: this.viruses.map((v) => v.state) }
+  }
+  debugScene(n: 'quake' | 'house') {
+    if (n === 'quake') this.startQuakeScene()
+    else this.startHouseScene()
+  }
+  debugViruses() {
+    return this.viruses
+  }
+  advance(n: 'dialog') {
+    if (n === 'dialog') this.interactQueued = true
   }
 
   /** для отладки: перейти на уровень */
@@ -1126,7 +1249,7 @@ export class Game {
       if (this.mode === 'play') {
         e.preventDefault()
         // в катсцене Esc пропускает её, в игре — выход в меню
-        if (this.cut) this.skipCutscene()
+        if (this.cut || this.seq) this.skipCutscene()
         else this.exitToMenu()
       }
       return
@@ -1149,7 +1272,7 @@ export class Game {
   private onPointerDown = (e: PointerEvent) => {
     if (e.pointerType === 'mouse') {
       // мышь: камера управляется движением без нажатия (захват курсора)
-      if (this.mode === 'play' && !this.locked && !this.cut) this.requestLock()
+      if (this.mode === 'play' && !this.locked && !this.cut && !this.seq) this.requestLock()
       return
     }
     // касание: свободный палец крутит камеру
@@ -1162,7 +1285,7 @@ export class Game {
   private onPointerMove = (e: PointerEvent) => {
     if (e.pointerType === 'mouse') {
       if (this.locked) {
-        if (this.mode === 'play' && !this.cut) this.rotateCamera(e.movementX * 0.0032, e.movementY * 0.0026)
+        if (this.mode === 'play' && !this.cut && !this.seq) this.rotateCamera(e.movementX * 0.0032, e.movementY * 0.0026)
       } else {
         const r = this.container.getBoundingClientRect()
         this.mouseN.active = e.target === this.renderer.domElement
@@ -1176,7 +1299,7 @@ export class Game {
     const dy = e.clientY - this.lastPY
     this.lastPX = e.clientX
     this.lastPY = e.clientY
-    if (this.mode === 'play' && !this.cut) this.rotateCamera(dx * 0.006, dy * 0.0045)
+    if (this.mode === 'play' && !this.cut && !this.seq) this.rotateCamera(dx * 0.006, dy * 0.0045)
   }
   private onPointerUp = (e: PointerEvent) => {
     if (e.pointerId === this.camPointer) this.camPointer = null
@@ -1261,7 +1384,14 @@ export class Game {
   }
 
   private emitProgress(force = false) {
-    const pct = this.level === 'forest' ? Math.floor((clamp(-this.pos.z, 0, FINISH_S) / FINISH_S) * 100) : 0
+    const pct =
+      this.level === 'forest'
+        ? Math.floor((clamp(-this.pos.z, 0, FINISH_S) / FINISH_S) * 100)
+        : this.level === 'trail'
+          ? this.tr?.houseDone
+            ? 100
+            : Math.floor((clamp(-this.pos.z, 0, TRAIL_END) / TRAIL_END) * 100)
+          : 0
     if (!force && pct === this.lastPct && !this._bitsDirty) return
     this._bitsDirty = false
     this.lastPct = pct
@@ -1489,6 +1619,7 @@ export class Game {
   private endDialog() {
     const n = this.dialog!.npc
     const tag = this.dialog!.tag
+    const onEnd = this.dialog!.onEnd
     this.dialog = null
     this.cb.onDialog(null)
     this.audio.star()
@@ -1496,6 +1627,8 @@ export class Game {
     if (n) {
       n.talked = true
       this.particles.burst(n.pos.x, n.pos.y + n.rig.height + 0.6, n.pos.z, 22, 4, [0xffe14a, 0xfff6a0, 0xffffff, 0xff9ad2], 0.2, 1.0, 4, -6)
+    } else if (onEnd) {
+      onEnd()
     } else if (this.cut) {
       this.finishIntro(false)
     } else if (this.level === 'forest') {
@@ -1613,8 +1746,12 @@ export class Game {
 
   private placeAtSpawn(i: number) {
     const sp = this.world.spawnPoint(i)
-    this.pos.set(sp.x, this.world.terrain(sp.x, sp.z), sp.z)
+    this.pos.set(sp.x, sp.y ?? this.world.terrain(sp.x, sp.z), sp.z)
     this.vel.set(0, 0, 0)
+    this.knock.x = this.knock.z = 0
+    this.standing = null
+    this.inWater = false
+    this.atk.t = -1
     this.grounded = true
     this.pounding = false
     this.flip = 0
@@ -1625,20 +1762,139 @@ export class Game {
     this.introFace = sp.facing
   }
 
-  private respawn() {
-    this.particles.burst(this.pos.x, this.world.waterY + 0.2, this.pos.z, 30, 4, [0x8feaff, 0xffffff], 0.25, 0.9, 7)
-    this.audio.splash()
-    this.placeAtSpawn(this.checkpoint)
-    this.camFocus.set(this.pos.x, this.pos.y + 1.2, this.pos.z)
-    this.cb.onToast('Бульк! Лугаком вернулся на чекпоинт.', 2200)
+  // ---------------------------------------------------------------- пиксели: рассыпаться и собраться
+  /** упал в воду / потерял все жизни: рассыпается на пиксели, а затем собирается у берега (чекпоинта) */
+  private startDissolve(kind: 'water' | 'shock') {
+    if (this.dead || this.mode !== 'play') return
+    const p = this.pos
+    const water = kind === 'water'
+    this.dead = { kind, t: 0, phase: 0 }
+    this.rig.root.visible = false
+    this.vel.set(0, 0, 0)
+    this.knock.x = this.knock.z = 0
+    this.pounding = false
+    this.flipping = false
+    this.atk.t = -1
+    this.atkAngle = 0
+    this.spinRing.visible = false
+    const origin = new THREE.Vector3(p.x, water ? Math.max(p.y, this.world.waterY - 0.05) : p.y, p.z)
+    this.playerFx.scatter(origin, this.facing, {
+      water: water ? this.world.waterY : null,
+      floorY: p.y,
+      power: water ? 3.4 : 5.6,
+      up: water ? 6.5 : 5,
+      scale: 0.85,
+    })
+    this.audio.pixels(false)
+    this.cb.onToast(water ? 'Бульк! Лугаком рассыпался на пиксели…' : 'Лугаком рассыпался на пиксели…', 2000)
+  }
+
+  private updateDead(dt: number) {
+    const d = this.dead!
+    d.t += dt
+    if (d.phase === 0) {
+      if (d.t > (d.kind === 'water' ? 1.2 : 1.0)) {
+        d.phase = 1
+        d.t = 0
+        this.placeAtSpawn(this.checkpoint)
+        this.onRespawnPlaced()
+        this.camFocus.set(this.pos.x, this.pos.y + 1.2, this.pos.z)
+        this.snapCam = true
+        this.playerFx.onDone = () => {
+          this.dead = null
+          this.rig.root.visible = true
+          this.squash = 0.6
+          this.squashV = 0
+          this.hurtT = this.tr ? 1.2 : 0
+          this.audio.star()
+          this.haptics.checkpoint()
+          this.particles.burst(this.pos.x, this.pos.y + 0.9, this.pos.z, 24, 4, [0x59e0ff, 0xffffff, 0x9fffd8], 0.16, 0.7, 3.5, -3)
+        }
+        this.playerFx.gather(new THREE.Vector3(this.pos.x, this.pos.y, this.pos.z), this.facing, 1.25, { scale: 0.85 })
+        this.audio.pixels(true)
+      }
+    }
+  }
+
+  private abortDead() {
+    if (!this.dead) return
+    this.dead = null
+    this.playerFx.onDone = null
+    this.playerFx.cancel()
+    this.rig.root.visible = true
+  }
+
+  /** герой собрался на новом месте: в сюжетном уровне возвращаем здоровье, вирусы отдыхают */
+  private onRespawnPlaced() {
+    if (!this.tr) return
+    this.tr.hp = 3
+    this.cb.onHearts?.({ hp: 3, max: 3 })
+    for (const v of this.viruses) v.reset()
+  }
+
+  // ---------------------------------------------------------------- вращение-удар
+  private startSpin() {
+    this.atk.t = 0
+    this.atk.hit.clear()
+    this.audio.spin()
+    this.haptics.bounce()
+    const p = this.pos
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2
+      this.particles.emit(p.x + Math.cos(a) * 0.5, p.y + 0.5, p.z + Math.sin(a) * 0.5, Math.cos(a) * 4.5, 0.4, Math.sin(a) * 4.5, 0.35, 0.14, i % 2 ? 0xffffff : 0xbffcff, 0)
+    }
+  }
+
+  private spinHits() {
+    const p = this.pos
+    for (const v of this.viruses) {
+      if (!v.alive || v.state === 'spawn' || this.atk.hit.has(v)) continue
+      if (Math.hypot(v.x - p.x, v.z - p.z) < 2.5 && Math.abs(v.y + 0.7 - (p.y + 0.6)) < 2.1) {
+        this.atk.hit.add(v)
+        this.hitVirus(v, 1, 7)
+      }
+    }
+  }
+
+  /** приземление с ударом вниз: ударная волна по вирусам рядом */
+  private poundViruses() {
+    const p = this.pos
+    for (const v of this.viruses) {
+      if (!v.alive || v.state === 'spawn') continue
+      if (Math.hypot(v.x - p.x, v.z - p.z) < 2.8 && Math.abs(v.y - p.y) < 2.4) this.hitVirus(v, 2, 9)
+    }
+  }
+
+  private hitVirus(v: VirusMob, dmg: number, push: number) {
+    const killed = v.hurt(dmg, this.pos.x, this.pos.z, push)
+    this.particles.burst(v.x, v.y + 0.8, v.z, 12, 4, [0xffffff, 0xff7ad9, 0xc97aff], 0.18, 0.5, 3, -6)
+    this.haptics.pound()
+    this.shake = Math.max(this.shake, killed ? 0.5 : 0.3)
+    if (killed) this.onVirusKilled()
   }
 
   private stepPlayer(dt: number) {
     const p = this.pos
     const v = this.vel
     const now = this.time
-    const canControl = this.mode === 'play' && !this.dialog && !this.teleporting
+    const canControl = this.mode === 'play' && !this.dialog && !this.teleporting && !this.seq && !this.dead
     const k = this.keys
+
+    // ---- вращение-удар на земле
+    if (this.atkCd > 0) this.atkCd -= dt
+    if (this.atk.t >= 0) {
+      this.atk.t += dt
+      const u = this.atk.t / SPIN_T
+      if (u >= 1) {
+        this.atk.t = -1
+        this.atkAngle = 0
+        this.atkCd = 0.08
+      } else {
+        // два быстрых оборота с замедлением в конце (заканчиваем лицом вперёд)
+        this.atkAngle = (1 - Math.pow(1 - u, 2.4)) * Math.PI * 4
+        if (u > 0.08 && u < 0.86) this.spinHits()
+      }
+    }
 
     let ix = 0
     let iz = 0
@@ -1698,19 +1954,26 @@ export class Game {
       this.jumping = false
     }
 
-    // ---- удар вниз
-    if (this.poundQueued && canControl && !this.grounded && !this.pounding && p.y - this.groundAt(p.x, p.z, p.y).h > 0.9) {
-      this.pounding = true
-      this.poundT = 0
-      v.y = 0
-      this.flipping = false
-      this.flip = 0
+    // ---- кнопка удара: в прыжке — удар вниз, на земле — вращение
+    if (this.poundQueued && canControl && !this.pounding) {
+      if (!this.grounded && p.y - this.groundAt(p.x, p.z, p.y).h > 0.9) {
+        this.pounding = true
+        this.poundT = 0
+        v.y = 0
+        this.flipping = false
+        this.flip = 0
+        this.atk.t = -1
+        this.atkAngle = 0
+      } else if (this.atk.t < 0 && this.atkCd <= 0) this.startSpin()
     }
     this.poundQueued = false
 
     // ---- горизонтальное движение
-    p.x += v.x * dt
-    p.z += v.z * dt
+    p.x += (v.x + this.knock.x) * dt
+    p.z += (v.z + this.knock.z) * dt
+    const kk = Math.exp(-5 * dt)
+    this.knock.x *= kk
+    this.knock.z *= kk
     this.resolveSolids()
 
     // ---- границы уровня
@@ -1726,9 +1989,11 @@ export class Game {
         p.y = g.h
         v.y = 0
         this.lastGrounded = now
+        this.standing = g.c
       }
     }
     if (!this.grounded) {
+      this.standing = null
       this.airT += dt
       if (this.pounding) {
         this.poundT += dt
@@ -1763,8 +2028,11 @@ export class Game {
       this.particles.burst(p.x, this.world.waterY + 0.1, p.z, 22, 3.5, [0x8feaff, 0xffffff], 0.22, 0.8, 6)
       this.audio.splash()
       this.haptics.splash()
+      // упал в воду — рассыпаемся на пиксели, а потом собираемся у берега
+      this.startDissolve('water')
+      return
     } else if (p.y > this.world.waterY + 0.4) this.inWater = false
-    if (p.y < this.world.deathY) this.respawn()
+    if (p.y < this.world.deathY) this.startDissolve('water')
 
     // пыль при беге
     if (this.grounded && hs > 5.2) {
@@ -1786,7 +2054,9 @@ export class Game {
     if (wasPound) {
       const hits = this.world.smashCrates(p, c)
       if (hits.length) this.onCratesBroken(hits)
+      this.poundViruses()
     }
+    this.standing = c
     this.grounded = true
     this.jumping = false
     this.flipping = false
@@ -1796,6 +2066,9 @@ export class Game {
     this.lastLand = now
     this.lastGrounded = now
     if (c && c.bounce) {
+      // гриб приседает, отталкивает героя и пружинит
+      this.world.onBounce?.(c, wasPound ? 1.35 : 1, p.x, p.z)
+      this.particles.burst(c.x, p.y + 0.5, c.z, 10, 2.4, [0xffe14a, 0xff9ad2, 0xffffff], 0.14, 0.8, 2.2, -2)
       v.y = wasPound ? c.bounce * 1.25 : c.bounce
       this.grounded = false
       this.jumping = false
@@ -1943,6 +2216,18 @@ export class Game {
         label = 'Компьютер'
       }
     }
+    const tr = this.tr
+    if (this.mode === 'play' && !this.cut && !this.seq && !this.teleporting && !this.dead && this.level === 'trail' && tr && this.world.trail) {
+      if (!tr.houseDone) {
+        const H = this.world.trail.house
+        target = new THREE.Vector3(H.x, H.y + 9.5, H.z)
+        label = 'Дом Филина'
+      } else if (tr.killed >= 3) {
+        target = this.world.computerPos.clone()
+        target.y += 3.6
+        label = 'Компьютер'
+      }
+    }
     if (!target) {
       if (this.markerKey !== '') {
         this.markerKey = ''
@@ -1968,7 +2253,7 @@ export class Game {
     const y = Math.round((-ny * 0.5 + 0.5) * h)
     const angle = Math.round((Math.atan2(-ny * h, nx * w) * 180) / Math.PI)
     // рядом с целью маркер не нужен
-    if (dist < 6 && this.level === 'fair' && this.save.quest >= 2) {
+    if (dist < 6 && ((this.level === 'fair' && this.save.quest >= 2) || this.level === 'trail')) {
       if (this.markerKey !== '') {
         this.markerKey = ''
         this.cb.onMarker?.(null)
@@ -1992,7 +2277,7 @@ export class Game {
   /** компьютер на ярмарке: после квеста — дорога дальше, до квеста — закрыт */
   private useFairComputer() {
     if (this.save.quest >= 2) {
-      this.startTeleport('cake')
+      this.startTeleport('trail')
       return
     }
     const pp = this.world.computerPos
@@ -2005,28 +2290,61 @@ export class Game {
   }
 
   // ---------------------------------------------------------------- телепорт
-  private startTeleport(dest: 'fair' | 'cake' = 'fair') {
+  private startTeleport(dest: 'fair' | 'trail' | 'village' = 'fair') {
     this.teleporting = { t0: this.time }
     this.world.setComputerOn(true)
     this.audio.teleport()
     this.haptics.finish()
     this.cb.onPrompt(null)
     this.promptKey = ''
-    this.cb.onToast(COMPUTER_TOAST, 2400)
+    this.cb.onToast(dest === 'fair' ? COMPUTER_TOAST : dest === 'trail' ? 'Компьютер включён! Переносимся к тропе Филина…' : 'Компьютер включён! Возвращаемся в деревню…', 2400)
     this.scheduled.push({ t: this.time + 0.95, fn: () => this.cb.onFade(1, 450) })
-    this.scheduled.push({ t: this.time + 1.5, fn: () => (dest === 'fair' ? this.arriveAtFair() : this.arriveAtCake()) })
+    this.scheduled.push({ t: this.time + 1.5, fn: () => (dest === 'fair' ? this.arriveAtFair() : dest === 'trail' ? this.arriveAtTrail() : this.arriveAtVillage()) })
   }
 
-  /** пока уровень с тортом не готов: короткий телепорт туда и обратно */
-  private arriveAtCake() {
+  /** компьютер ярмарки → тропа к дому Филина */
+  private arriveAtTrail() {
     if (!this.teleporting) return
     this.teleporting = null
     this.world.setComputerOn(false)
+    this.switchLevel('trail')
+    this.initTrail()
     this.arriveAt = this.time
     this.digitize = 1
+    this.introTurn = 0.8
     this.audio.star()
     this.cb.onFade(0, 900)
-    this.cb.onToast('Дом Филина уже виден вдали, а в нём — торт для всей ярмарки! 🎂 Этот уровень появится совсем скоро — загляни позже.', 6500)
+    this.cb.onLevelTitle(this.world.name, 'Добеги до дома на горе!')
+    for (let i = 0; i < 40; i++) {
+      const a = Math.random() * Math.PI * 2
+      this.particles.emit(this.pos.x, this.pos.y + 0.2, this.pos.z, Math.cos(a) * 3, 2 + Math.random() * 4, Math.sin(a) * 3, 1, 0.16, i % 2 ? 0x59e0ff : 0xffffff, -2)
+    }
+    this.after(1.9, () =>
+      this.say(TRAIL_INTRO, () => {
+        this.cb.onToast(`Беги по тропе к горе! ${this.jumpHint()}`, 4200)
+      }),
+    )
+  }
+
+  /** компьютер на вершине → обратно в деревню (дальше — следующий уровень) */
+  private arriveAtVillage() {
+    if (!this.teleporting) return
+    this.teleporting = null
+    this.world.setComputerOn(false)
+    this.save.cake = true
+    writeSave(this.save)
+    this.switchLevel('fair')
+    this.arriveAt = this.time
+    this.digitize = 1
+    this.introTurn = 0.8
+    this.audio.star()
+    this.cb.onFade(0, 900)
+    this.cb.onLevelTitle('Продолжение следует…', 'Торт доставлен, но вирус уже рядом')
+    for (let i = 0; i < 40; i++) {
+      const a = Math.random() * Math.PI * 2
+      this.particles.emit(this.pos.x, this.pos.y + 0.2, this.pos.z, Math.cos(a) * 3, 2 + Math.random() * 4, Math.sin(a) * 3, 1, 0.16, i % 2 ? 0x59e0ff : 0xffffff, -2)
+    }
+    this.after(3.4, () => this.cb.onToast('🎂 Торт у Лугакома! Но огромный вирус летит к деревне… Следующий уровень — уже скоро!', 7000))
   }
 
   private arriveAtFair() {
@@ -2056,7 +2374,601 @@ export class Game {
     })
   }
 
+  // ---------------------------------------------------------------- уровень «Тропа Филина»
+  private seqSkipping = false
+  private doorV = 0
+  private doorTw: { t: number; from: number; to: number; dur: number } | null = null
+  private threatK = 0
+  private threatTarget = 0
+
+  private virusHooks = {
+    ground: (x: number, z: number, y: number) => this.groundAt(x, z, y).h,
+    zap: (v: VirusMob) => this.onVirusZap(v),
+    died: () => {},
+    sfx: {
+      charge: () => this.audio.charge(),
+      zap: () => this.audio.zap(),
+      pop: () => this.audio.pop(),
+      hit: () => this.audio.hit(),
+      pixels: (up: boolean) => this.audio.pixels(up),
+    },
+  }
+
+  private after(sec: number, fn: () => void) {
+    this.scheduled.push({ t: this.time + sec, fn })
+  }
+  private curtain(alpha: number, ms: number) {
+    this.cb.onCurtain?.(alpha, ms)
+  }
+  /** реплики героя в сценке; onEnd — когда дочитали */
+  private say(lines: Line[], onEnd?: () => void) {
+    this.dialog = { npc: null, lines, idx: 0, chars: 0, acc: 0, onEnd }
+    this.audio.talkStart()
+    this.haptics.talk()
+    this.cb.onPrompt(null)
+    this.promptKey = ''
+    this.emitDialog()
+  }
+  private attackHint() {
+    if (this.inputMode === 'keyboard') return 'X / C — удар: вращение на земле, удар вниз в прыжке.'
+    if (this.inputMode === 'gamepad') return `${this.pad.style === 'ps' ? '○' : 'B'} — удар: вращение на земле, удар вниз в прыжке.`
+    return 'Кнопка УДАР: вращение на земле, удар вниз в прыжке.'
+  }
+
+  private camShot(px: number, py: number, pz: number, lx: number, ly: number, lz: number, kp = 2.4, kl = 3.2, snap = false) {
+    if (!this.sceneCam) this.sceneCam = { pos: new THREE.Vector3(px, py, pz), look: new THREE.Vector3(lx, ly, lz), kp, kl, snap: false }
+    const c = this.sceneCam
+    c.pos.set(px, py, pz)
+    c.look.set(lx, ly, lz)
+    c.kp = kp
+    c.kl = kl
+    if (snap) c.snap = true
+  }
+
+  private updateSceneCamera(dt: number) {
+    const c = this.sceneCam!
+    const cam = this.camera
+    if (c.snap) {
+      c.snap = false
+      cam.position.copy(c.pos)
+      this.camFocus.copy(c.look)
+    } else {
+      cam.position.lerp(c.pos, 1 - Math.exp(-c.kp * dt))
+      this.camFocus.lerp(c.look, 1 - Math.exp(-c.kl * dt))
+    }
+    cam.lookAt(this.camFocus)
+    this.camDist = cam.position.distanceTo(this.camFocus)
+  }
+
+  private beginSeq(id: Seq['id'], phys: boolean, floorY: number, skip: () => void) {
+    this.seq = { id, t: 0, phys, skip, floorY, hop: -1, hopY: 0, alarmUntil: -1 }
+    this.cutAnim = { speed: 0, look: 0, lookUp: 0, alarmed: false, cheering: false, grounded: true, vy: 0 }
+    this.keys.clear()
+    this.stick.x = this.stick.y = 0
+    this.jumpHeld = false
+    this.jumpAt = -10
+    this.poundQueued = false
+    this.interactQueued = false
+    this.sprintTouch = false
+    this.cb.onCutscene?.(true)
+    this.cb.onPrompt(null)
+    this.promptKey = ''
+    this.markerKey = ''
+    this.cb.onMarker?.(null)
+  }
+
+  private endSeq() {
+    this.seq = null
+    this.sceneCam = null
+    this.cutAnim = { speed: 0, look: 0, lookUp: 0, alarmed: false, cheering: false, grounded: true, vy: 0 }
+    if (this.alarm) this.alarm.visible = false
+    this.cb.onCutscene?.(false)
+    this.camEase = 1.8
+    this.camOff = 0
+    this.camPitch = 0.36
+    this.camDistTarget = 8.8
+    this.requestLock()
+  }
+
+  private walkTo(x: number, z: number, speed: number, done: () => void) {
+    if (this.seq) this.seq.walk = { x, z, speed, done }
+  }
+
+  /** покадровый сценарий: ходьба, прыжок за тортом, «!» над головой */
+  private updateSeq(dt: number) {
+    const q = this.seq!
+    q.t += dt
+    const A = this.cutAnim
+    const w = q.walk
+    let speed = 0
+    if (w) {
+      const dx = w.x - this.pos.x
+      const dz = w.z - this.pos.z
+      const d = Math.hypot(dx, dz)
+      if (d < 0.1) {
+        q.walk = undefined
+        w.done()
+      } else {
+        const st = Math.min(d, w.speed * dt)
+        this.pos.x += (dx / d) * st
+        this.pos.z += (dz / d) * st
+        this.facing = lerpAngle(this.facing, Math.atan2(dx, dz), 1 - Math.exp(-12 * dt))
+        speed = clamp(w.speed / 8.4, 0, 1)
+        this.dustT -= dt
+        if (this.dustT <= 0 && w.speed > 3) {
+          this.dustT = 0.16
+          this.particles.emit(this.pos.x, this.pos.y + 0.1, this.pos.z, (Math.random() - 0.5) * 0.8, 0.8, (Math.random() - 0.5) * 0.8, 0.4, 0.2, 0xf3ecd2, -1)
+        }
+      }
+    }
+    if (!q.phys) {
+      let hy = 0
+      if (q.hop >= 0) {
+        q.hop += dt
+        const u = q.hop / 0.85
+        if (u < 1) hy = Math.sin(u * Math.PI) * q.hopY
+        else q.hop = -1
+      }
+      this.pos.y = q.floorY + hy
+      this.vel.set(0, 0, 0)
+      A.grounded = hy <= 0.001
+      A.vy = q.hop >= 0 ? Math.cos((q.hop / 0.85) * Math.PI) * 6 : 0
+      A.speed = speed
+    } else if (q.id === 'quake') {
+      // осматривается по сторонам
+      const u = q.t
+      A.look = u > 0.6 && u < 2.3 ? Math.sin((u - 0.6) * 3.4) * 0.75 : 0
+    }
+    // знак «!»
+    const al = this.ensureAlarm()
+    if (this.time < q.alarmUntil) {
+      const pop = clamp(1 - (q.alarmUntil - this.time) / 1.6 + 0.2, 0, 1)
+      al.visible = true
+      al.position.set(this.pos.x, this.pos.y + 2.35 + Math.sin(q.t * 12) * 0.05, this.pos.z)
+      const sc = 0.4 + 0.6 * Math.min(1, pop * 6) + Math.sin(Math.min(1, pop * 6) * Math.PI) * 0.35
+      al.scale.set(al.userData.bx * sc, al.userData.by * sc, 1)
+    } else al.visible = false
+    // торт в доме: парит, вращается, искрится
+    const T = this.world.trail
+    if (T && q.id === 'house' && T.interior.cakeGroup.visible) {
+      const cg = T.interior.cakeGroup
+      if (this.cakeFly < 0) {
+        cg.rotation.y += dt * 1.4
+        cg.position.y = T.interior.cake.y + Math.sin(q.t * 1.6) * 0.14
+        this.cakeSpark -= dt
+        if (this.cakeSpark <= 0) {
+          this.cakeSpark = 0.07
+          const a = Math.random() * Math.PI * 2
+          const r = 0.9 + Math.random() * 0.9
+          this.particles.emit(cg.position.x + Math.cos(a) * r, cg.position.y + 0.4 + Math.random() * 1.4, cg.position.z + Math.sin(a) * r, 0, 0.6 + Math.random(), 0, 1.1, 0.09, Math.random() < 0.5 ? 0xffffff : 0xffc2dc, 0)
+        }
+      } else {
+        // торт улетает в руки герою и исчезает
+        this.cakeFly += dt
+        const u = clamp(this.cakeFly / 0.4, 0, 1)
+        const tgt = new THREE.Vector3(this.pos.x, this.pos.y + 1.7, this.pos.z)
+        cg.position.lerp(tgt, 1 - Math.exp(-14 * dt))
+        cg.scale.setScalar(Math.max(0.001, 1 - u))
+        cg.rotation.y += dt * 9
+        if (u >= 1) {
+          this.cakeFly = -1
+          cg.visible = false
+          cg.scale.setScalar(1)
+          this.audio.star()
+          this.haptics.checkpoint()
+          this.particles.burst(this.pos.x, this.pos.y + 1.7, this.pos.z, 34, 5, [0xffc2dc, 0xffffff, 0xffe14a, 0xff8fc0], 0.2, 0.9, 4, -3)
+          this.cb.onToast('🎂 Торт у Лугакома!', 2600)
+        }
+      }
+    }
+    // дверь
+    if (this.doorTw) {
+      const d = this.doorTw
+      d.t += dt
+      const u = clamp(d.t / d.dur, 0, 1)
+      this.doorV = lerp(d.from, d.to, u * u * (3 - 2 * u))
+      T?.house.setDoor(this.doorV)
+      if (u >= 1) this.doorTw = null
+    }
+  }
+  private cakeFly = -1
+  private cakeSpark = 0
+
+  private setDoorTo(to: number, dur: number) {
+    this.doorTw = { t: 0, from: this.doorV, to, dur }
+  }
+
+  /** землетрясение: дрожь камеры, пыль, гул */
+  private updateQuake(dt: number) {
+    this.quake += (this.quakeTarget - this.quake) * (1 - Math.exp(-(this.quakeTarget > this.quake ? 6 : 2.2) * dt))
+    if (this.quakeTarget === 0 && this.quake < 0.01) this.quake = 0
+    if (this.quake > 0.25 && this.mode === 'play') {
+      this.quakeDust -= dt
+      if (this.quakeDust <= 0) {
+        this.quakeDust = 0.035
+        const p = this.pos
+        for (let i = 0; i < 2; i++)
+          this.particles.emit(p.x + (Math.random() - 0.5) * 18, p.y + 5 + Math.random() * 5, p.z + (Math.random() - 0.8) * 16, 0, -1, 0, 1.7, 0.13 + Math.random() * 0.22, Math.random() < 0.5 ? 0x9a8a78 : 0xcdbd9e, -5)
+      }
+    }
+  }
+
+  // ---------- вход на уровень и выход
+  private initTrail() {
+    const T = this.world.trail!
+    this.clearViruses()
+    this.tr = { quakeDone: false, houseDone: false, killed: 0, hp: 3 }
+    this.hurtT = 0
+    this.seq = null
+    this.sceneCam = null
+    this.quake = this.quakeTarget = 0
+    this.doorV = 0
+    this.doorTw = null
+    this.cakeFly = -1
+    this.threatK = this.threatTarget = 0
+    this.giantT = 0
+    T.interior.show(false)
+    T.interior.setCake(true)
+    T.giant.show(false)
+    T.endComputer.show(false, 0)
+    T.setThreat(0)
+    T.setCamFlip(false)
+    T.house.setDoor(0)
+    this.viruses = T.virusHomes.map((h) => {
+      const v = new VirusMob(h, this.virusHooks)
+      v.addTo(this.world.group)
+      this.world.colliders.push(v.collider)
+      return v
+    })
+    this.cb.onHearts?.(null)
+    this.setObjective()
+  }
+
+  private clearViruses() {
+    for (const v of this.viruses) v.dispose()
+    this.viruses = []
+    for (const w of Object.values(this.worlds)) if (w) w.colliders = w.colliders.filter((c) => !c.mob)
+  }
+
+  private clearTrail() {
+    this.clearViruses()
+    this.tr = null
+    this.seq = null
+    this.sceneCam = null
+    this.quake = this.quakeTarget = 0
+    this.doorTw = null
+    this.abortDead()
+    this.scheduled.length = 0
+    this.hurtT = 0
+    this.atk.t = -1
+    this.cb.onHearts?.(null)
+    this.cb.onObjective?.(null)
+    this.cb.onCutscene?.(false)
+    this.cb.onCurtain?.(0, 0)
+    this.cb.onDialog(null)
+    this.dialog = null
+    if (this.alarm) this.alarm.visible = false
+    const T = this.worlds.trail?.trail
+    if (T) {
+      T.interior.show(false)
+      T.giant.show(false)
+      T.setThreat(0)
+      T.setCamFlip(false)
+    }
+    this.rig.root.visible = true
+  }
+
+  private setObjective() {
+    const tr = this.tr
+    if (!tr) {
+      this.cb.onObjective?.(null)
+      return
+    }
+    if (!tr.houseDone) {
+      this.cb.onObjective?.({
+        title: 'Добраться до дома Филина',
+        hint: tr.quakeDone ? 'Прыгай по платформам вверх — дом стоит на вершине горы!' : 'Дом Филина на горе, в конце тропы. Скорее!',
+      })
+    } else if (tr.killed < 3) {
+      this.cb.onObjective?.({ title: 'Победи мини-вирусов', hint: `Когда вирус краснеет — отбегай! ${this.attackHint()} На них даже можно стоять.`, count: { n: tr.killed, of: 3 } })
+    } else {
+      this.cb.onObjective?.({ title: 'Беги к компьютеру!', hint: 'Он перенесёт тебя обратно в деревню.' })
+    }
+  }
+
+  // ---------- триггеры сюжета и вирусы
+  private updateTrailFlow(dt: number) {
+    const T = this.world.trail
+    if (!T || this.level !== 'trail') return
+    const tr = this.tr
+    const P = this.pos
+    const ok = this.mode === 'play' && !this.dead && !this.seq
+    for (const v of this.viruses) v.update(dt, this.time, P, ok, T.arena)
+    // вирус в небе: плывёт, небо темнеет
+    if (T.giant.group.visible) {
+      this.giantT += dt
+      T.giant.group.position.set(T.giant.base.x + this.giantT * 4.5, T.giant.base.y + Math.sin(this.giantT * 0.3) * 2, T.giant.base.z + this.giantT * 1.6)
+    }
+    if (Math.abs(this.threatK - this.threatTarget) > 0.002) {
+      this.threatK += (this.threatTarget - this.threatK) * (1 - Math.exp(-0.9 * dt))
+      T.setThreat(this.threatK)
+    }
+    if (this.doorTw && !this.seq) {
+      this.doorTw.t += dt
+      const u = clamp(this.doorTw.t / this.doorTw.dur, 0, 1)
+      this.doorV = lerp(this.doorTw.from, this.doorTw.to, u)
+      T.house.setDoor(this.doorV)
+      if (u >= 1) this.doorTw = null
+    }
+    if (this.mode !== 'play' || !tr || this.seq || this.dialog || this.teleporting || this.dead || !this.grounded) return
+    if (!tr.quakeDone && T.quakeAt(P)) this.startQuakeScene()
+    else if (!tr.houseDone && T.house.near(P)) this.startHouseScene()
+  }
+
+  // ---------- сцена 1: землетрясение на уступе
+  private startQuakeScene() {
+    const tr = this.tr!
+    tr.quakeDone = true
+    this.beginSeq('quake', true, this.pos.y, () => this.endQuakeScene())
+    this.vel.x = this.vel.z = 0
+    this.quakeTarget = 1
+    this.audio.rumble(7)
+    this.haptics.pound()
+    this.after(0.5, () => {
+      if (!this.seq) return
+      this.seq.alarmUntil = this.time + 1.7
+      this.cutAnim.alarmed = true
+      this.audio.gasp()
+      this.haptics.bounce()
+    })
+    this.after(2.2, () =>
+      this.say(TRAIL_QUAKE, () => {
+        this.cutAnim.alarmed = false
+        // камера поднимается и показывает гору с дорожкой из платформ
+        const P = this.pos
+        this.camShot(P.x - 4.6, P.y + 2.4, P.z + 9, P.x + 1, P.y + 20, P.z - 75, 1.1, 1.3)
+        this.after(3.0, () => (this.quakeTarget = 0))
+        this.after(4.4, () => this.endQuakeScene())
+      }),
+    )
+  }
+
+  private endQuakeScene() {
+    this.quakeTarget = 0
+    this.endSeq()
+    this.setObjective()
+    this.cb.onToast(`Поднимайся по платформам на гору! ${this.jumpHint()}`, 4600)
+  }
+
+  // ---------- сцена 2: дом Филина, торт, землетрясение, вирус в небе, мини-вирусы
+  private startHouseScene() {
+    const T = this.world.trail!
+    const H = T.house
+    this.beginSeq('house', false, H.y, () => this.finishHouseScene(true))
+    this.vel.set(0, 0, 0)
+    this.camShot(H.doorStand.x + 6, H.y + 3.2, H.doorStand.z + 10, H.doorStand.x, H.y + 2.3, H.doorStand.z, 2.2, 3)
+    this.walkTo(H.doorStand.x, H.doorStand.z + 0.4, 4.4, () => {
+      this.setDoorTo(1, 1.0)
+      this.audio.door()
+      this.after(1.0, () => this.walkTo(H.doorStand.x, H.doorStand.z - 1.3, 3.4, () => {}))
+      this.after(1.55, () => this.curtain(1, 350))
+      this.after(2.1, () => this.enterInterior())
+    })
+  }
+
+  private enterInterior() {
+    const T = this.world.trail!
+    const I = T.interior
+    const q = this.seq
+    if (!q) return
+    I.show(true)
+    I.setCake(true)
+    I.cakeGroup.position.copy(I.cake)
+    I.cakeGroup.scale.setScalar(1)
+    this.cakeFly = -1
+    q.floorY = I.enter.y
+    this.pos.copy(I.enter)
+    this.facing = Math.PI / 2
+    this.camShot(...I.at(2.0, 3.3, 11).toArray(), ...I.at(-1.0, 1.9, 0).toArray(), 2, 2, true)
+    this.curtain(0, 500)
+    this.after(0.9, () => {
+      this.camShot(...I.at(1.2, 2.7, 7.6).toArray(), ...I.at(-0.4, 2.0, 0).toArray(), 0.8, 1.6)
+      this.walkTo(I.stand.x, I.stand.z, 2.8, () => this.cakeMoment())
+    })
+  }
+
+  private cakeMoment() {
+    const I = this.world.trail!.interior
+    const q = this.seq
+    if (!q) return
+    this.facing = Math.atan2(I.cake.x - this.pos.x, I.cake.z - this.pos.z)
+    this.cutAnim.lookUp = -0.4
+    this.cutAnim.cheering = false
+    this.say(TRAIL_CAKE_FOUND, () => {
+      // прыжок за тортом
+      q.hop = 0
+      q.hopY = 1.95
+      this.audio.jump(1)
+      this.after(0.4, () => {
+        this.cakeFly = 0
+      })
+      this.after(1.3, () => {
+        this.cutAnim.lookUp = 0
+        this.say(TRAIL_CAKE_TAKEN, () => this.houseQuake())
+      })
+    })
+  }
+
+  private houseQuake() {
+    const q = this.seq
+    if (!q) return
+    this.quakeTarget = 1
+    this.audio.rumble(5)
+    q.alarmUntil = this.time + 1.7
+    this.cutAnim.alarmed = true
+    this.audio.gasp()
+    this.haptics.pound()
+    this.after(1.0, () =>
+      this.say(TRAIL_QUAKE2, () => {
+        this.cutAnim.alarmed = false
+        this.curtain(1, 350)
+        this.after(0.55, () => this.exitHouse())
+      }),
+    )
+  }
+
+  private exitHouse() {
+    const T = this.world.trail!
+    const H = T.house
+    const q = this.seq
+    if (!q) return
+    T.interior.show(false)
+    q.floorY = H.y
+    this.pos.set(H.exit.x, H.y, H.exit.z)
+    this.facing = 0
+    this.doorV = 1
+    T.house.setDoor(1)
+    this.setDoorTo(1, 0.01)
+    this.quakeTarget = 0.3
+    this.after(1.6, () => (this.quakeTarget = 0))
+    this.cutAnim.lookUp = -0.3
+    const P = this.pos
+    this.camShot(P.x + 5.2, P.y + 1.9, P.z - 0.4, P.x, P.y + 1.2, P.z, 3, 4, true)
+    this.curtain(0, 600)
+    T.giant.show(true)
+    this.giantT = 0
+    this.threatTarget = 1
+    this.audio.rumble(3)
+    // камера уходит от героя к небу — там огромный вирус
+    this.after(1.1, () => {
+      const g = T.giant.group.position
+      this.camShot(P.x + 5.2, P.y + 2.1, P.z - 0.4, g.x * 0.85 + P.x * 0.15, g.y - 8, g.z * 0.85, 1.5, 1.0)
+      q.alarmUntil = this.time + 1.7
+      this.cutAnim.alarmed = true
+      this.audio.gasp()
+    })
+    this.after(3.4, () => this.say(TRAIL_SKY, () => this.spawnMinis()))
+  }
+
+  private spawnMinis() {
+    const T = this.world.trail!
+    const H = T.house
+    this.cutAnim.alarmed = false
+    this.cutAnim.lookUp = 0
+    this.camShot(H.exit.x + 8.5, H.y + 5.2, H.exit.z - 5, 0.5, H.y + 0.8, -238, 1.6, 2.2)
+    this.viruses.forEach((v, i) => {
+      this.after(0.3 + i * 0.55, () => v.spawnIn())
+    })
+    this.after(3.4, () => this.say(TRAIL_MINIS, () => this.finishHouseScene(false)))
+  }
+
+  private finishHouseScene(skipped: boolean) {
+    const tr = this.tr
+    const T = this.world.trail
+    if (!tr || !T) return
+    const H = T.house
+    tr.houseDone = true
+    T.interior.show(false)
+    T.interior.setCake(false)
+    T.giant.show(true)
+    this.threatTarget = 1
+    this.threatK = Math.max(this.threatK, skipped ? 1 : 0)
+    T.setThreat(this.threatK)
+    this.quake = this.quakeTarget = 0
+    this.pos.set(H.start.x, H.y, H.start.z)
+    this.vel.set(0, 0, 0)
+    this.facing = 0
+    this.grounded = true
+    this.standing = null
+    this.doorTw = null
+    this.doorV = 1
+    H.setDoor(1)
+    this.after(2.5, () => this.setDoorTo(0, 1.2))
+    for (const v of this.viruses) if (skipped || v.state === 'hidden') v.appearNow()
+    T.endComputer.show(true, this.time)
+    this.audio.teleport()
+    this.particles.burst(this.world.computerPos.x, this.world.computerPos.y + 1.6, this.world.computerPos.z, 50, 6, [0x59e0ff, 0x9fffd8, 0xffffff, 0xb48cff], 0.22, 1.2, 5, -2)
+    this.save.cake = true
+    writeSave(this.save)
+    this.checkpoint = 4
+    tr.hp = 3
+    this.hurtT = 0
+    this.cb.onHearts?.({ hp: 3, max: 3 })
+    this.endSeq()
+    // камера разворачивается: дальше герой бежит назад по опушке — к вирусам и компьютеру
+    T.setCamFlip(true)
+    this.camYaw = Math.PI
+    this.camFocus.set(this.pos.x, this.pos.y + 1.2, this.pos.z)
+    this.snapCam = true
+    this.setObjective()
+    this.cb.onToast('Появился компьютер! Победи 3 мини-вирусов и беги к нему 💻', 5200)
+  }
+
+  // ---------- вирусы и урон
+  private onVirusKilled() {
+    const tr = this.tr
+    if (!tr) return
+    tr.killed++
+    this.audio.star()
+    this.setObjective()
+    if (tr.killed >= 3) {
+      this.haptics.checkpoint()
+      this.cb.onToast('Все мини-вирусы побеждены! Беги к компьютеру 💻', 4600)
+    } else this.cb.onToast(`Мини-вирус побеждён! Осталось: ${3 - tr.killed}`, 2200)
+  }
+
+  private onVirusZap(v: VirusMob) {
+    this.shake = Math.max(this.shake, 0.28)
+    const P = this.pos
+    if (this.dead || this.seq || this.hurtT > 0 || !this.tr) return
+    if (Math.hypot(P.x - v.x, P.z - v.z) < VIRUS.R && P.y < v.y + 2.4) this.hurtPlayer(v.x, v.z)
+  }
+
+  private hurtPlayer(fx: number, fz: number) {
+    const tr = this.tr
+    if (!tr || this.dead) return
+    const p = this.pos
+    tr.hp -= 1
+    this.hurtT = 1.5
+    const dx = p.x - fx
+    const dz = p.z - fz
+    const d = Math.hypot(dx, dz) || 1
+    this.knock.x = (dx / d) * 9
+    this.knock.z = (dz / d) * 9
+    this.vel.y = 6.5
+    this.grounded = false
+    this.standing = null
+    this.jumping = false
+    this.pounding = false
+    this.atk.t = -1
+    this.atkAngle = 0
+    this.audio.hurt()
+    this.haptics.pound()
+    this.shake = 0.7
+    this.cb.onDamage?.()
+    this.cb.onHearts?.({ hp: Math.max(0, tr.hp), max: 3 })
+    this.particles.burst(p.x, p.y + 0.9, p.z, 22, 5, [0xfff27a, 0x9ffcff, 0xffffff], 0.14, 0.5, 3, -4)
+    if (tr.hp <= 0) {
+      this.hurtT = 0
+      this.startDissolve('shock')
+    }
+  }
+
+  private useTrailComputer() {
+    const tr = this.tr
+    if (!tr) return
+    if (tr.killed >= 3) {
+      this.startTeleport('village')
+      return
+    }
+    const pp = this.world.computerPos
+    this.audio.gasp()
+    this.particles.burst(pp.x, pp.y + 1.6, pp.z, 14, 3, [0xff7ad9, 0xffffff], 0.16, 0.8, 3, -3)
+    this.cb.onToast('Телепорт заблокирован мини-вирусами! Сначала победи их всех.', 3400)
+  }
+
   // ---------------------------------------------------------------- цикл
+  private fastDebug = location.search.includes('fast')
   private loop = () => {
     if (this.disposed) return
     this.raf = requestAnimationFrame(this.loop)
@@ -2064,7 +2976,7 @@ export class Game {
     const raw = nowMs - this.last
     // потолок ~60 кадров/с: на экранах 120–144 Гц не жжём батарею и не греем телефон
     if (raw < 12) return
-    const dt = Math.min(raw / 1000, 0.05)
+    const dt = Math.min(raw / 1000, this.fastDebug ? 0.11 : 0.05)
     this.last = nowMs
     this.time += dt
     this.update(dt)
@@ -2137,8 +3049,9 @@ export class Game {
     this.pollPad(dt)
     // отложенные события
     for (let i = this.scheduled.length - 1; i >= 0; i--) {
-      if (this.time >= this.scheduled[i].t) {
-        const f = this.scheduled[i].fn
+      const it = this.scheduled[i]
+      if (it && this.time >= it.t) {
+        const f = it.fn
         this.scheduled.splice(i, 1)
         f()
       }
@@ -2160,7 +3073,7 @@ export class Game {
       this.camIdle += dt
       if (!free && this.camPointer === null && this.camIdle > (this.locked ? 2.6 : 1.2)) this.camOff *= Math.exp(-1.8 * dt)
       let target = this.camOff
-      if (!free) target += pathYaw(clamp(-this.pos.z, -8, 240) + 4)
+      if (!free) target += this.world.camYawAt ? this.world.camYawAt(-this.pos.z) : pathYaw(clamp(-this.pos.z, -8, 240) + 4)
       let kYaw = 7
       if (free && this.dlgNpc) {
         // разговор: камера встаёт сбоку, чтобы в кадре были оба собеседника
@@ -2179,11 +3092,27 @@ export class Game {
       this.dlgNpc = null
     }
 
+    // механика уровня (платформы) — до физики героя
+    this.world.tick?.(this.time, dt)
+    this.updateTrailFlow(dt)
+    this.updateQuake(dt)
+    this.playerFx.update(dt)
+
     // физика (в 2 подшага при просадке FPS)
     if (this.cut) this.updateCutscene(dt)
+    else if (this.dead) this.updateDead(dt)
     else {
-      const steps = dt > 0.026 ? 2 : 1
-      for (let i = 0; i < steps; i++) this.stepPlayer(dt / steps)
+      if (this.seq) this.updateSeq(dt)
+      if (!this.seq || this.seq.phys) {
+        // стоим на движущейся платформе — едем вместе с ней
+        const st = this.standing
+        if (st?.carry && this.grounded) {
+          this.pos.x += st.carry.dx
+          this.pos.z += st.carry.dz
+        }
+        const steps = dt > 0.026 ? 2 : 1
+        for (let i = 0; i < steps; i++) this.stepPlayer(dt / steps)
+      }
     }
 
     // дверь домика закрывается, когда Лугаком ушёл
@@ -2199,7 +3128,7 @@ export class Game {
     this.menuShiftY = lerp(this.menuShiftY, this.mode === 'title' ? this.menuShiftYTarget : 0, ms)
     this.applyView()
 
-    if (this.mode === 'play' && !this.cut) {
+    if (this.mode === 'play' && !this.cut && !this.seq && !this.dead) {
       // пакеты данных
       const got = this.world.collectBits(this.pos)
       if (got.length) {
@@ -2207,7 +3136,7 @@ export class Game {
           this.particles.burst(b.x, b.y, b.z, 9, 3, [0x59e0ff, 0x59ffb0, 0xffffff], 0.16, 0.6, 2.5, -4)
         }
         this.levelBits += got.length
-        if (this.level === 'fair') {
+        if (this.level !== 'forest') {
           this.save.packets += got.length
           writeSave(this.save)
         } else this.pending += got.length
@@ -2233,6 +3162,16 @@ export class Game {
             this.particles.burst(this.pos.x, this.pos.y + 1, this.pos.z, 20, 4, [0x59e0ff, 0x59ffb0], 0.2, 0.9, 4, -5)
           }
         }
+      } else if (this.world.trail && this.grounded) {
+        const idx = this.world.trail.cpCheck(this.pos)
+        if (idx > this.checkpoint && this.checkpoint < 4) {
+          this.checkpoint = idx
+          this.cb.onToast('Чекпоинт!', 1600)
+          this.audio.star()
+          this.haptics.checkpoint()
+          this.world.activateCheckpoint(idx)
+          this.particles.burst(this.pos.x, this.pos.y + 1, this.pos.z, 20, 4, [0x59e0ff, 0x59ffb0], 0.2, 0.9, 4, -5)
+        }
       }
       this.emitProgress()
     }
@@ -2253,10 +3192,18 @@ export class Game {
       useFair = Math.hypot(this.pos.x - cp.x, this.pos.z - cp.z) < 3.4
     }
 
+    // компьютер в конце тропы Филина
+    let useTrail = false
+    if (this.mode === 'play' && !this.cut && !this.seq && this.level === 'trail' && this.tr?.houseDone && !this.teleporting && !this.dialog && this.grounded && !this.dead) {
+      const cp = this.world.computerPos
+      useTrail = Math.hypot(this.pos.x - cp.x, this.pos.z - cp.z) < 3.4 && this.pos.y > GLADE_Y - 1
+    }
+
     // подсказка «нажми E»
     let prompt: PromptState | null = null
-    if (this.mode === 'play' && !this.dialog && !this.teleporting && !this.cut) {
-      if (useComputer) prompt = { text: 'Включить компьютер', kind: 'use', icon: 'computer' }
+    if (this.mode === 'play' && !this.dialog && !this.teleporting && !this.cut && !this.seq && !this.dead) {
+      if (useTrail) prompt = { text: (this.tr?.killed ?? 0) >= 3 ? 'Включить компьютер' : 'Осмотреть компьютер', kind: 'use', icon: 'computer' }
+      else if (useComputer) prompt = { text: 'Включить компьютер', kind: 'use', icon: 'computer' }
       else if (useFair) prompt = { text: this.save.quest >= 2 ? 'Включить компьютер' : 'Осмотреть компьютер', kind: 'use', icon: 'computer' }
       else if (nearest) prompt = { text: `${nearest.def.species} ${nearest.def.name}`, kind: 'talk' }
     }
@@ -2273,6 +3220,7 @@ export class Game {
         if (this.dialog) this.advanceDialog()
         else if (this.interactQueued && this.grounded) {
           if (useComputer) this.startTeleport()
+          else if (useTrail) this.useTrailComputer()
           else if (useFair) this.useFairComputer()
           else if (nearest) this.startDialog(nearest)
         }
@@ -2343,8 +3291,10 @@ export class Game {
     if (hs < 0.3 && this.grounded && !this.cut) this.idleT += dt
     else this.idleT = 0
     const title = this.mode === 'title'
-    const waving = !this.cut && (title || (this.idleT > 3 && this.idleT % 7 < 2.6))
-    const ca = this.cut ? this.cutAnim : null
+    const sq = this.seq
+    const scripted = !!this.cut || (!!sq && !sq.phys)
+    const waving = !this.cut && !sq && !this.dead && (title || (this.idleT > 3 && this.idleT % 7 < 2.6))
+    const ca = this.cut || sq ? this.cutAnim : null
     if (title) this.facing = lerpAngle(this.facing, this.camYaw + 0.28, 1 - Math.exp(-4 * dt))
     const dig = this.digitize
     this.rig.root.position.set(this.pos.x, this.pos.y + dig * 1.1, this.pos.z)
@@ -2353,12 +3303,13 @@ export class Game {
     animateRaccoon(this.rig, {
       dt,
       t: this.time,
-      speed: ca ? ca.speed : clamp(hs / 8.4, 0, 1.4),
-      grounded: ca ? ca.grounded : this.grounded,
-      vy: ca ? ca.vy : this.vel.y,
+      speed: scripted ? ca!.speed : clamp(hs / 8.4, 0, 1.4),
+      grounded: scripted ? ca!.grounded : this.grounded,
+      vy: scripted ? ca!.vy : this.vel.y,
       squash: this.squash,
       flip: this.flip,
-      spin: this.spin + dig * 18,
+      spin: this.spin + this.atkAngle + dig * 18,
+      spinning: this.atk.t >= 0,
       pounding: this.pounding,
       waving,
       talking: !!this.dialog,
@@ -2368,14 +3319,47 @@ export class Game {
       alarmed: ca?.alarmed,
     })
 
+    // мигание после удара током
+    if (!this.dead && !this.cut) {
+      if (this.hurtT > 0) {
+        this.hurtT -= dt
+        this.blinking = true
+        this.rig.root.visible = this.hurtT <= 0 || Math.floor(this.time * 18) % 2 === 0
+      } else if (this.blinking) {
+        this.blinking = false
+        this.rig.root.visible = true
+      }
+    }
+    // волна вращения-удара
+    const ring = this.spinRing
+    if (this.atk.t >= 0) {
+      const u = clamp(this.atk.t / SPIN_T, 0, 1)
+      ring.visible = true
+      ring.position.set(this.pos.x, this.pos.y + 0.55, this.pos.z)
+      ring.scale.setScalar(0.9 + u * 2.1)
+      ring.rotation.y = this.time * 14
+      ;(ring.material as THREE.MeshBasicMaterial).opacity = 0.75 * (1 - u)
+    } else if (ring.visible) ring.visible = false
+
     this.particles.update(dt)
     this.world.update(this.time, dt, this.pos)
     this.updateCamera(dt)
   }
 
+  private jitter = new THREE.Vector3()
   private updateCamera(dt: number) {
+    this.camera.position.sub(this.jitter)
+    this.jitter.set(0, 0, 0)
     if (this.cut) this.updateCutCamera(dt)
+    else if (this.sceneCam) this.updateSceneCamera(dt)
     else this.updateGameCamera(dt)
+    // землетрясение: камера дрожит
+    if (this.quake > 0.01) {
+      const q = this.quake
+      this.jitter.set((Math.random() - 0.5) * q * 0.75, (Math.random() - 0.5) * q * 0.65, (Math.random() - 0.5) * q * 0.35)
+      this.camera.position.add(this.jitter)
+      this.camera.rotateZ((Math.random() - 0.5) * q * 0.04)
+    }
     // при спринте угол обзора чуть шире — ощущение скорости
     const fovT = this.baseFov + 6 * this.sprintK
     if (Math.abs(this.camera.fov - fovT) > 0.04) {

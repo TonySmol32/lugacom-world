@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { Game, type DialogState, type MarkerState, type ProgressState, type PromptState, type QuestState } from './game/Game'
+import { Game, type DialogState, type MarkerState, type ObjectiveState, type ProgressState, type PromptState, type QuestState } from './game/Game'
 import { MUSIC_BASE } from './game/audio'
 import type { InputMode, PadStyle } from './game/input'
 import { loadSettings, writeSettings, type Settings } from './game/settings'
@@ -46,6 +46,22 @@ function FullscreenIcon({ active }: { active: boolean }) {
           <path d="M20 15v5h-5" />
         </>
       )}
+    </svg>
+  )
+}
+
+/** Синее сердечко — жизнь Лугакома */
+function Heart({ full, shake }: { full: boolean; shake: boolean }) {
+  return (
+    <svg viewBox="0 0 32 30" className={`h-9 w-9 sm:h-11 sm:w-11 ${shake ? 'anim-heart' : ''} ${full ? 'drop-shadow-[0_0_6px_rgba(80,170,255,0.9)]' : ''}`} fill="none" strokeLinejoin="round">
+      <path
+        d="M16 28C5 20 2 14.5 2 9.6 2 5.6 5 3 8.6 3c3 0 5.5 1.7 7.4 4.6C17.9 4.7 20.4 3 23.4 3 27 3 30 5.6 30 9.6 30 14.5 27 20 16 28Z"
+        fill={full ? '#2f8bff' : '#1d1458'}
+        fillOpacity={full ? 1 : 0.55}
+        stroke={full ? '#ffffff' : '#8b86c9'}
+        strokeWidth="2.6"
+      />
+      {full && <path d="M8 9.5c0-1.8 1.3-3 3-3" stroke="#bfe0ff" strokeWidth="2.4" strokeLinecap="round" />}
     </svg>
   )
 }
@@ -411,6 +427,11 @@ export default function App() {
   const [progress, setProgress] = useState<ProgressState>({ bits: 0, total: 0, pct: 0, packets: 0, level: 'forest', levelName: 'Лес Интернета' })
   const [toast, setToast] = useState<{ msg: string; id: number } | null>(null)
   const [quest, setQuest] = useState<QuestState | null>(null)
+  const [hearts, setHearts] = useState<{ hp: number; max: number } | null>(null)
+  const [heartShake, setHeartShake] = useState(0)
+  const [objective, setObjective] = useState<ObjectiveState | null>(null)
+  const [hitFlash, setHitFlash] = useState(0)
+  const lastHp = useRef(3)
   const [fade, setFade] = useState({ alpha: 0, ms: 0 })
   const [curtain, setCurtain] = useState({ alpha: 0, ms: 0 })
   const [cutscene, setCutscene] = useState(false)
@@ -445,6 +466,13 @@ export default function App() {
       },
       onPrompt: setPrompt,
       onQuest: setQuest,
+      onHearts: (h) => {
+        setHearts(h)
+        if (h && h.hp < lastHp.current) setHeartShake(Date.now())
+        lastHp.current = h ? h.hp : 3
+      },
+      onObjective: setObjective,
+      onDamage: () => setHitFlash(Date.now()),
       onMarker: markerStore.set,
       onProgress: (p) => {
         setProgress(p)
@@ -469,6 +497,8 @@ export default function App() {
         setToast(null)
         setCard(null)
         setCutscene(false)
+        setHearts(null)
+        setObjective(null)
         markerStore.set(null)
         setCurtain({ alpha: 0, ms: 0 })
         setMenuTick((t) => t + 1)
@@ -679,6 +709,25 @@ export default function App() {
                   <div className="mt-0.5 text-[11px] text-[#ffe14a] outlined">лавки закрыты — скоро открытие</div>
                 )}
               </div>
+              {objective && (
+                <div className="mt-2 w-[180px] rounded-2xl border-[3px] border-[#1d1458] bg-[#2b2090]/85 px-3 py-1.5 shadow-lg sm:w-[290px]" key={`o${objective.title}`}>
+                  <div className="text-[10px] tracking-[0.22em] text-[#ffe14a]">ЗАДАНИЕ</div>
+                  <div className="text-[13px] leading-tight sm:text-base">{objective.title}</div>
+                  {objective.count && (
+                    <div className="mt-1 flex items-center gap-1.5">
+                      {Array.from({ length: objective.count.of }).map((_, i) => (
+                        <span key={i} className={`flex h-5 w-5 items-center justify-center rounded-full border-2 text-[11px] ${i < objective.count!.n ? 'border-white bg-[#9b3fe0] text-white' : 'border-white/40 bg-black/25 text-white/40'}`}>
+                          {i < objective.count!.n ? '✓' : '●'}
+                        </span>
+                      ))}
+                      <span className="ml-1 text-xs text-white/80">
+                        {objective.count.n} / {objective.count.of}
+                      </span>
+                    </div>
+                  )}
+                  <div className="mt-0.5 hidden text-[10px] leading-tight text-white/70 sm:block sm:text-[11px]">{objective.hint}</div>
+                </div>
+              )}
               {quest && (
                 <div className="mt-2 w-[168px] rounded-2xl border-[3px] border-[#1d1458] bg-[#2b2090]/85 px-3 py-1.5 shadow-lg sm:w-[270px]" key={`q${quest.stage}`}>
                   <div className="text-[10px] tracking-[0.22em] text-[#ffe14a]">ЗАДАНИЕ ФИЛИНА</div>
@@ -698,6 +747,17 @@ export default function App() {
             </div>
           )}
 
+          {hearts && !cutscene && (
+            <div
+              className="pointer-events-none absolute left-1/2 z-20 flex gap-1.5 rounded-full border-4 border-[#1d1458] bg-[#2b2090]/75 px-3 py-1 shadow-lg"
+              style={{ top: 'max(12px, calc(env(safe-area-inset-top) + 8px))', transform: 'translateX(-50%)' }}
+            >
+              {Array.from({ length: hearts.max }).map((_, i) => (
+                <Heart key={i} full={i < hearts.hp} shake={heartShake > 0 && i === hearts.hp} />
+              ))}
+            </div>
+          )}
+
           {!touch && !dialog && !cutscene && (
             <div className="pointer-events-none absolute bottom-3 left-3 hidden rounded-2xl bg-black/35 px-4 py-2 text-[13px] leading-relaxed text-white/90 md:block">
               {pad ? (
@@ -705,7 +765,7 @@ export default function App() {
                   <b className={key}>Левый стик</b> — бег &nbsp;·&nbsp; <b className={key}>{padStyle === 'ps' ? 'R2' : 'RT'} / {padStyle === 'ps' ? 'L3' : 'LS'}</b> — спринт &nbsp;·&nbsp;{' '}
                   <b className={key}>{L.a}</b> — прыжок (жми подряд — двойной прыжок с сальто!)
                   <br />
-                  <b className={key}>{L.b}</b> — удар вниз в прыжке (разбивает ящики!) &nbsp;·&nbsp; <b className={key}>{L.x}</b> — говорить / включить &nbsp;·&nbsp;{' '}
+                  <b className={key}>{L.b}</b> — удар: на земле вращение, в прыжке — удар вниз (разбивает ящики!) &nbsp;·&nbsp; <b className={key}>{L.x}</b> — говорить / включить &nbsp;·&nbsp;{' '}
                   <b className={key}>Правый стик</b> / <b className={key}>LB RB</b> — камера
                   <br />
                   <b className={key}>{L.start}</b> — выйти в главное меню
@@ -714,7 +774,7 @@ export default function App() {
                 <>
                   <b className={key}>WASD</b> / стрелки — бег &nbsp;·&nbsp; <b className={key}>Shift</b> — спринт (держи) &nbsp;·&nbsp; <b className={key}>Пробел</b> — прыжок (жми подряд — двойной прыжок с сальто!)
                   <br />
-                  <b className={key}>X</b> / <b className={key}>C</b> — удар вниз в прыжке (разбивает ящики!) &nbsp;·&nbsp; <b className={key}>E</b> — говорить / включить &nbsp;·&nbsp;{' '}
+                  <b className={key}>X</b> / <b className={key}>C</b> — удар: на земле вращение, в прыжке — удар вниз (разбивает ящики!) &nbsp;·&nbsp; <b className={key}>E</b> — говорить / включить &nbsp;·&nbsp;{' '}
                   <b className={key}>Мышь</b> / <b className={key}>Q R</b> — камера (без нажатия) &nbsp;·&nbsp; <b className={key}>M</b> — звук
                   <br />
                   <b className={key}>Esc</b> — выйти в главное меню
@@ -783,6 +843,15 @@ export default function App() {
 
       {/* ---------- кино-полосы и «пропустить» ---------- */}
       <CutsceneOverlay active={started && cutscene} onSkip={() => gameRef.current?.skipCutscene()} mode={inputMode} style={padStyle} />
+
+      {/* ---------- красная вспышка при ударе током ---------- */}
+      {hitFlash > 0 && (
+        <div
+          key={`hit-${hitFlash}`}
+          className="anim-hit pointer-events-none absolute inset-0 z-[35]"
+          style={{ background: 'radial-gradient(circle at 50% 50%, rgba(255,40,40,0) 35%, rgba(255,30,30,0.75) 100%)' }}
+        />
+      )}
 
       {/* ---------- затемнение при телепорте ---------- */}
       <div
