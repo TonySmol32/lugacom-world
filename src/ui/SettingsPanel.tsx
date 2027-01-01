@@ -222,14 +222,16 @@ export function SettingsPanel({ settings, onChange, fs, inputMode, padStyle, has
         </div>
 
         <div className="flex flex-col gap-2 overflow-y-auto overscroll-contain px-4 pb-4 pt-1" style={{ touchAction: 'pan-y' }}>
-          <Row stack active={at('music')} onHover={hover('music')} title="Музыка">
+          <div className="px-1 pt-1 text-xs tracking-[0.25em] text-white/60">ЗВУК</div>
+          <Row stack active={at('music')} onHover={hover('music')} title="♪ Громкость музыки" hint="фоновый саундтрек">
             <Slider value={settings.music} min={0} max={1} onChange={(v) => onChange({ music: v })} label="Громкость музыки" />
             <span className={valCls}>{pct(settings.music)}</span>
           </Row>
-          <Row stack active={at('sfx')} onHover={hover('sfx')} title="Звуковые эффекты">
+          <Row stack active={at('sfx')} onHover={hover('sfx')} title="🔊 Громкость эффектов" hint="звуковые эффекты: прыжки, ящики, шаги">
             <Slider value={settings.sfx} min={0} max={1} onChange={(v) => onChange({ sfx: v })} label="Громкость эффектов" />
             <span className={valCls}>{pct(settings.sfx)}</span>
           </Row>
+          <div className="px-1 pt-1 text-xs tracking-[0.25em] text-white/60">ИГРА</div>
           <Row stack active={at('sens')} onHover={hover('sens')} title="Чувствительность камеры">
             <Slider value={settings.camSens} min={0.5} max={1.5} onChange={(v) => onChange({ camSens: v })} label="Чувствительность камеры" />
             <span className={valCls}>{pct(settings.camSens)}</span>

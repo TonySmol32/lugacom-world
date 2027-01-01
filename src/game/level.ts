@@ -500,7 +500,21 @@ function buildRouter() {
 }
 
 // ---------------------------------------------------------------- компьютер-телепорт
-function buildComputer() {
+export interface ComputerOpts {
+  /** надпись на экране */
+  title?: string
+  /** указатель рядом с площадкой (null — без указателя) */
+  sign?: string | null
+  /** мигающая строка под надписью */
+  sub?: string
+  /** яркость светового столба над площадкой (1 — как в лесу) */
+  beam?: number
+}
+export function buildComputer(opts: ComputerOpts = {}) {
+  let title = opts.title ?? 'ЯРМАРКА ИНТЕРНЕТ'
+  const signText = opts.sign === undefined ? 'ЯРМАРКА ИНТЕРНЕТ ➜' : opts.sign
+  let sub = opts.sub ?? '▶ ВОЙТИ'
+  const beamK = opts.beam ?? 1
   const g = new THREE.Group()
   const BEIGE = 0xe8dcc0
   const BEIGE_D = 0xc9bc9e
@@ -579,15 +593,17 @@ function buildComputer() {
   const bo = new THREE.Object3D()
 
   // указатель «ЯРМАРКА ИНТЕРНЕТ»
-  const sg = new THREE.Group()
-  sg.position.set(-3.1, 0, PAD_Z - 0.2)
-  sg.rotation.y = 0.3
-  for (const sx of [-1, 1]) box(0.14, 2.0, 0.14, 0x7a4a2c, sx * 1.0, 1.0, -0.15, sg)
-  box(2.5, 0.9, 0.12, 0x4a2a14, 0, 1.75, 0, sg)
-  const pl = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 0.78), new THREE.MeshBasicMaterial({ map: woodSignTexture('ЯРМАРКА ИНТЕРНЕТ ➜', 640, 220, 78, '#9ff3ff', '#1c2250') }))
-  pl.position.set(0, 1.75, 0.07)
-  sg.add(pl)
-  g.add(sg)
+  if (signText) {
+    const sg = new THREE.Group()
+    sg.position.set(-3.1, 0, PAD_Z - 0.2)
+    sg.rotation.y = 0.3
+    for (const sx of [-1, 1]) box(0.14, 2.0, 0.14, 0x7a4a2c, sx * 1.0, 1.0, -0.15, sg)
+    box(2.5, 0.9, 0.12, 0x4a2a14, 0, 1.75, 0, sg)
+    const pl = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 0.78), new THREE.MeshBasicMaterial({ map: woodSignTexture(signText, 640, 220, 78, '#9ff3ff', '#1c2250') }))
+    pl.position.set(0, 1.75, 0.07)
+    sg.add(pl)
+    g.add(sg)
+  }
 
   const rnd = rng(5)
   const drops = Array.from({ length: 22 }, () => ({ x: rnd() * 320, y: rnd() * 240, v: 40 + rnd() * 70, ch: rnd() > 0.5 ? '1' : '0' }))
@@ -635,13 +651,13 @@ function buildComputer() {
       cg.arc(W / 2, 112, r, Math.PI * 1.25, Math.PI * 1.75)
       cg.stroke()
     }
-    cg.font = `900 24px ${FONT}`
+    cg.font = `900 ${title.length > 16 ? 21 : 24}px ${FONT}`
     cg.fillStyle = on > 0.5 ? '#0a4a70' : '#9ff3ff'
-    cg.fillText('ЯРМАРКА ИНТЕРНЕТ', W / 2, 198)
-    if (Math.floor(t * 2) % 2 === 0) {
+    cg.fillText(title, W / 2, 198)
+    if (sub && Math.floor(t * 2) % 2 === 0) {
       cg.font = `900 16px ${FONT}`
       cg.fillStyle = on > 0.5 ? '#0a4a70' : '#ffe14a'
-      cg.fillText('▶ ВОЙТИ', W / 2, 224)
+      cg.fillText(sub, W / 2, 224)
     }
     // строки развёртки
     cg.fillStyle = 'rgba(0,0,0,0.12)'
@@ -661,7 +677,7 @@ function buildComputer() {
     const k = 0.75 + 0.25 * Math.sin(t * 3) + on * 0.6
     ringMat.opacity = Math.min(1, 0.55 * k)
     discMat.opacity = 0.12 + 0.1 * Math.sin(t * 3) + on * 0.4
-    beamMat.opacity = 0.1 + 0.05 * Math.sin(t * 2) + on * 0.3
+    beamMat.opacity = (0.1 + 0.05 * Math.sin(t * 2) + on * 0.3) * (beamK + (1 - beamK) * on)
     ring.rotation.y = t * 0.6
     dots.forEach((d, i) => {
       const w = Math.max(0, Math.sin(t * 4 - i * 0.55))
@@ -681,7 +697,7 @@ function buildComputer() {
     }
     bits.instanceMatrix.needsUpdate = true
   }
-  return { g, update, setOn: (v: boolean) => (onTarget = v ? 1 : 0), padOffset: PAD_Z }
+  return { g, update, setOn: (v: boolean) => (onTarget = v ? 1 : 0), setSub: (v: string) => (sub = v), setTitle: (v: string) => (title = v), padOffset: PAD_Z }
 }
 
 // ---------------------------------------------------------------- мир

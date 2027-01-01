@@ -15,7 +15,7 @@ export interface Settings {
 
 const KEY = 'lugacom-world-settings'
 
-export const defaultSettings = (): Settings => ({ music: 1, sfx: 1, vibration: true, camSens: 1 })
+export const defaultSettings = (): Settings => ({ music: 0.8, sfx: 1, vibration: true, camSens: 1 })
 
 const num = (v: unknown, a: number, b: number, d: number) => {
   const n = Number(v)

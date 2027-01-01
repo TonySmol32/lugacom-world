@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import { box, mat, mesh } from './materials'
 import { woodSignTexture, type Collider } from './level'
 import { glowTexture } from './packets'
+import { makeTextSprite } from './materials'
 import type { OccluderFader } from './camFade'
 import { beamTexture, candyTexture } from './fairTex'
 import {
@@ -13,14 +14,15 @@ import {
   KEY_TOWER,
   OWL_HOUSE,
   OWL_SPOT,
-  PORTAL,
   STAIRS,
   STAIR_RISE,
   fairHeight,
 } from './fairLayout'
 
 // =====================================================================
-//  Квест Филина: домик на холме, лестница, портал и три ключа
+//  Квест Филина: домик на холме, лестница и три спрятанных ключа.
+//  Ключи появляются только после разговора с Филином и нигде не подсвечены —
+//  их нужно найти самому:
 //    1) башня-майское дерево с платформами
 //    2) домик с плоской крышей — на неё забрасывает гриб-батут
 //    3) ящик с нарисованным ключом на стопке ящиков
@@ -36,7 +38,7 @@ export interface QuestCtx {
 }
 
 export interface QuestApi {
-  /** stage: 0 — квест не начат, 1 — идёт, 2 — портал открыт; mask — собранные ключи (бит на ключ) */
+  /** stage: 0 — квест не начат, 1 — идёт, 2 — путь домой открыт (компьютер); mask — собранные ключи (бит на ключ) */
   sync(stage: number, mask: number): void
   /** подобрать ключи рядом с игроком; возвращает номера подобранных */
   collect(p: THREE.Vector3): number[]
@@ -44,11 +46,14 @@ export interface QuestApi {
   crateBroken(x: number, topY: number, z: number): void
   /** вход на уровень: ящики снова целые, ключ из ящика ещё не выпал */
   reset(): void
-  portalPos: THREE.Vector3
-  /** где лежит ключ (для подсказок) */
+  /** где лежит ключ (для эффекта при подборе) */
   keyPos(i: number): THREE.Vector3
+  /** где стоит Филин (для маркера) */
+  owlPos: THREE.Vector3
 }
 
+/** ключи не светятся столбом — только небольшой блик, заметный вблизи */
+const GLOW = 2.2
 const GOLD = 0xffd84a
 const WOOD = 0x7a4a2c
 const WOOD_L = 0xb9824f
@@ -57,7 +62,6 @@ interface KeyItem {
   group: THREE.Group
   key: THREE.Group
   glow: THREE.Sprite
-  beam: THREE.Mesh
   base: THREE.Vector3
   vis: boolean
   taken: boolean
@@ -98,22 +102,19 @@ export function buildQuest(ctx: QuestCtx): QuestApi {
     return k
   }
   const keys: KeyItem[] = []
-  const addKeyItem = (x: number, y: number, z: number, visibleBeam = true): KeyItem => {
+  const addKeyItem = (x: number, y: number, z: number): KeyItem => {
     const g = new THREE.Group()
     g.position.set(x, 0, z)
     const key = makeKeyModel()
     key.position.y = y
     g.add(key)
     const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0xffe08a, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, opacity: 0.9 }))
-    glow.scale.setScalar(3.2)
+    glow.scale.setScalar(GLOW)
     glow.position.y = y
     g.add(glow)
-    const beam = makeBeam(0xffd060, 0.5, 34, visibleBeam ? 0.5 : 0)
-    beam.position.y = y + 17 - 0.5
-    g.add(beam)
     g.visible = false
     group.add(g)
-    const it: KeyItem = { group: g, key, glow, beam, base: new THREE.Vector3(x, y, z), vis: false, taken: false, pop: -1, born: -99 }
+    const it: KeyItem = { group: g, key, glow, base: new THREE.Vector3(x, y, z), vis: false, taken: false, pop: -1, born: -99 }
     keys.push(it)
     return it
   }
@@ -276,7 +277,7 @@ export function buildQuest(ctx: QuestCtx): QuestApi {
   }
 
   // ------------------------------------------------------------ ключ из ящика (появляется при разбитии)
-  const crateKey = addKeyItem(0, 0, 0, true)
+  const crateKey = addKeyItem(0, 0, 0)
 
   // ------------------------------------------------------------ 3. лестница и домик Филина
   const interior = new THREE.Group()
@@ -536,79 +537,26 @@ export function buildQuest(ctx: QuestCtx): QuestApi {
     I.add(lg)
   }
 
-  // ---- портал
-  const portalGroup = new THREE.Group()
-  portalGroup.position.set(PORTAL.x, DECK_Y, PORTAL.z)
-  portalGroup.rotation.y = PORTAL.yaw
-  group.add(portalGroup)
-  const portalUniforms = { t: { value: 0 }, open: { value: 0 } }
-  const gems: THREE.Mesh[] = []
-  const ringMat = new THREE.MeshLambertMaterial({ color: 0x8a8fb0, emissive: 0x2a3a8a, emissiveIntensity: 0.2 })
-  {
-    const P = portalGroup
-    for (const sx of [-1, 1]) box(1.0, 0.55, 1.1, 0x9aa0c4, sx * 1.75, 0.27, 0, P)
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.75, 0.26, 10, 44), ringMat)
-    ring.position.y = 2.25
-    ring.castShadow = true
-    P.add(ring)
-    // руны по кольцу
-    for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2
-      if (a > 1.05 && a < 2.1) continue
-      const r = box(0.12, 0.22, 0.08, 0x59e0ff, Math.cos(a) * 1.75, 2.25 + Math.sin(a) * 1.75, 0.24, P, { emissive: 0x59e0ff, ei: 1.1, plain: true })
-      r.rotation.z = a
-      r.castShadow = false
-    }
-    // три гнезда для ключей
-    for (let i = 0; i < 3; i++) {
-      const a = Math.PI / 2 + (i - 1) * 0.42
-      const gm = new THREE.Mesh(new THREE.OctahedronGeometry(0.2, 0), new THREE.MeshLambertMaterial({ color: 0x2a2a44, emissive: 0x000000 }))
-      gm.position.set(Math.cos(a) * 1.75, 2.25 + Math.sin(a) * 1.75, 0.3)
-      gm.scale.set(1, 1.3, 0.6)
-      P.add(gm)
-      gems.push(gm)
-    }
-    const disc = new THREE.Mesh(
-      new THREE.CircleGeometry(1.55, 48),
-      new THREE.ShaderMaterial({
-        uniforms: portalUniforms,
-        transparent: true,
-        depthWrite: false,
-        side: THREE.DoubleSide,
-        fog: false,
-        vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }',
-        fragmentShader: `varying vec2 vUv; uniform float t; uniform float open;
-          void main(){
-            vec2 p = vUv - 0.5; float r = length(p)*2.0; float a = atan(p.y, p.x);
-            float s = sin(a*4.0 + r*9.0 - t*3.2)*0.5 + 0.5;
-            float s2 = sin(a*2.0 - r*6.0 + t*2.1)*0.5 + 0.5;
-            vec3 dark = vec3(0.04,0.05,0.16);
-            vec3 c = mix(vec3(0.15,0.35,1.0), vec3(0.35,1.0,0.9), s);
-            c = mix(c, vec3(0.8,0.5,1.0), s2*0.35);
-            c += vec3(1.0)*smoothstep(0.55,0.0,r)*0.6;
-            vec3 col = mix(dark, c, open);
-            float alpha = mix(0.45, 0.92, open) * (1.0 - smoothstep(0.88, 1.0, r));
-            gl_FragColor = vec4(col, alpha);
-            #include <colorspace_fragment>
-          }`,
-      }),
-    )
-    disc.position.y = 2.25
-    P.add(disc)
-    addSolidCyl(PORTAL.x + Math.cos(PORTAL.yaw) * 1.75, PORTAL.z - Math.sin(PORTAL.yaw) * 1.75, 0.55)
-    addSolidCyl(PORTAL.x - Math.cos(PORTAL.yaw) * 1.75, PORTAL.z + Math.sin(PORTAL.yaw) * 1.75, 0.55)
-  }
-
   // ---- маяк над домиком
   const beacon = makeBeam(0x8ff0ff, 0.7, 46, 0.5)
   beacon.position.set(OWL_HOUSE.x, DECK_Y + 6.2 + 23, OWL_HOUSE.z)
   group.add(beacon)
+  // маркер «иди к Филину» над головой совы: виден и сквозь крышу
+  const MARK_Y = DECK_Y + 0.62 + 4.3
+  const marker = makeTextSprite('!', { color: '#2b2090', bg: '#ffd93b', border: '#ffffff', size: 96 })
+  marker.scale.multiplyScalar(1.9)
+  const markerBase = marker.scale.clone()
+  marker.position.set(OWL_SPOT.x, MARK_Y, OWL_SPOT.z)
+  marker.renderOrder = 999
+  ;(marker.material as THREE.SpriteMaterial).depthTest = false
+  ;(marker.material as THREE.SpriteMaterial).fog = false
+  marker.visible = false
+  group.add(marker)
 
   // ------------------------------------------------------------ состояние
   let stage = 0
   let mask = 0
   let crateOpened = false
-  let portalOpen = false
   const refreshKeys = () => {
     keys.forEach((k, idx) => {
       const i = idx
@@ -620,9 +568,11 @@ export function buildQuest(ctx: QuestCtx): QuestApi {
   // ключи в массиве: 0 — башня, 1 — крыша, 2 — ящик
 
   updaters.push((t, dt) => {
-    portalUniforms.t.value = t
-    portalUniforms.open.value += ((portalOpen ? 1 : 0) - portalUniforms.open.value) * (1 - Math.exp(-3 * dt))
-    ringMat.emissiveIntensity = 0.2 + portalUniforms.open.value * (0.5 + Math.sin(t * 3) * 0.15)
+    if (marker.visible) {
+      const k = 1 + Math.sin(t * 5) * 0.07
+      marker.scale.set(markerBase.x * k, markerBase.y * k, 1)
+      marker.position.y = MARK_Y + Math.abs(Math.sin(t * 3.2)) * 0.5
+    }
     ;(beacon.material as THREE.MeshBasicMaterial).opacity = (0.42 + Math.sin(t * 2.2) * 0.1) * (beacon.visible ? 1 : 0)
     keys.forEach((k, i) => {
       if (k.pop >= 0) {
@@ -633,8 +583,7 @@ export function buildQuest(ctx: QuestCtx): QuestApi {
         k.key.position.y = k.base.y + u * 2.2
         k.key.rotation.y += dt * 14
         ;(k.glow.material as THREE.SpriteMaterial).opacity = Math.max(0, 0.9 * (1 - u))
-        k.glow.scale.setScalar(3.2 + u * 4)
-        k.beam.visible = false
+        k.glow.scale.setScalar(GLOW + u * 4)
         if (u >= 1) {
           k.pop = -1
           k.group.visible = false
@@ -649,29 +598,22 @@ export function buildQuest(ctx: QuestCtx): QuestApi {
       k.key.rotation.y = t * 2.2 + i
       k.key.position.y = k.base.y + Math.sin(t * 2.6 + i * 2) * 0.18 + hop
       k.glow.position.y = k.key.position.y
-      ;(k.glow.material as THREE.SpriteMaterial).opacity = 0.65 + Math.sin(t * 3 + i) * 0.25
-      k.glow.scale.setScalar(3.2)
-      k.beam.visible = true
-      ;(k.beam.material as THREE.MeshBasicMaterial).opacity = 0.4 + Math.sin(t * 2 + i) * 0.1
+      ;(k.glow.material as THREE.SpriteMaterial).opacity = 0.5 + Math.sin(t * 3 + i) * 0.2
+      k.glow.scale.setScalar(GLOW)
     })
   })
 
   const api: QuestApi = {
-    portalPos: new THREE.Vector3(PORTAL.x + Math.sin(PORTAL.yaw) * 0.0, DECK_Y, PORTAL.z),
+    owlPos: new THREE.Vector3(OWL_SPOT.x, DECK_Y + 0.62, OWL_SPOT.z),
     keyPos: (i) => keys[i].base,
     sync(st, m) {
       stage = st
       mask = m
-      portalOpen = st >= 2
-      beacon.visible = st === 0 || (st === 1 && m === 7)
+      // маяк и «!» над Филином: к нему нужно идти (в начале и когда собраны все три ключа)
+      const goOwl = st === 0 || (st === 1 && m === 7)
+      beacon.visible = goOwl
+      marker.visible = goOwl
       crateOpened = crateOpened || (m & 4) !== 0
-      gems.forEach((g, i) => {
-        const on = (m & (1 << i)) !== 0
-        const mt = g.material as THREE.MeshLambertMaterial
-        mt.color.setHex(on ? GOLD : 0x2a2a44)
-        mt.emissive.setHex(on ? 0xffb800 : 0x000000)
-        mt.emissiveIntensity = on ? 0.9 : 0
-      })
       refreshKeys()
     },
     collect(p) {
@@ -700,7 +642,6 @@ export function buildQuest(ctx: QuestCtx): QuestApi {
       const k = crateKey
       k.base.set(x, topY + 0.1 + 0.55, z)
       k.group.position.set(x, 0, z)
-      k.beam.position.y = k.base.y + 17 - 0.5
       k.born = -99 // время появления проставит первый кадр обновления
       refreshKeys()
       k.key.position.y = k.base.y

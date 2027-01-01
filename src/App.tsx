@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Game, type DialogState, type ProgressState, type PromptState, type QuestState } from './game/Game'
+import { Game, type DialogState, type MarkerState, type ProgressState, type PromptState, type QuestState } from './game/Game'
+import { MUSIC_BASE } from './game/audio'
 import type { InputMode, PadStyle } from './game/input'
 import { loadSettings, writeSettings, type Settings } from './game/settings'
 import { CutsceneOverlay, BAR } from './ui/CutsceneOverlay'
@@ -58,6 +59,36 @@ function KeyIcon({ got }: { got: boolean }) {
       <path d="M11.5 11.5 20 20M16.4 16.4l2.6-2.6M13.8 13.8l2-2" stroke={got ? '#ffd84a' : '#ffffff'} strokeWidth="3" />
       <path d="M11.5 11.5 20 20" stroke="#7a4a00" strokeWidth="0.9" />
     </svg>
+  )
+}
+
+/** Маркер цели: над целью — плашка со стрелкой вниз, если цель за краем экрана — стрелка у края, указывающая направление */
+function GoalMarker({ m }: { m: MarkerState }) {
+  return (
+    <div className="pointer-events-none absolute z-[19]" style={{ left: m.x, top: m.y, transform: 'translate(-50%, -50%)' }} aria-hidden>
+      {m.onScreen ? (
+        <div className="anim-marker flex flex-col items-center">
+          <div className="flex items-center gap-2 whitespace-nowrap rounded-full border-4 border-[#1d1458] bg-[#ffd93b] px-3 py-0.5 text-sm text-[#2b2090] shadow-xl sm:text-base">
+            <span className="text-lg leading-none">❗</span>
+            {m.label}
+            <span className="text-xs opacity-70">{m.dist} м</span>
+          </div>
+          <div className="-mt-1 h-0 w-0 border-x-[10px] border-t-[14px] border-x-transparent border-t-[#ffd93b] drop-shadow-lg" />
+        </div>
+      ) : (
+        <div className="flex flex-col items-center">
+          <div
+            className="anim-marker flex h-12 w-12 items-center justify-center rounded-full border-4 border-[#1d1458] bg-[#ffd93b] text-2xl text-[#2b2090] shadow-xl"
+            style={{ transform: `rotate(${m.angle}deg)` }}
+          >
+            ➤
+          </div>
+          <div className="mt-0.5 whitespace-nowrap rounded-full bg-[#1d1458]/85 px-2 text-xs text-[#ffd93b]">
+            {m.label} · {m.dist} м
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -260,7 +291,6 @@ function SprintBtn({ game, style }: { game: Game; style: React.CSSProperties }) 
 function TouchControls({ game, prompt }: { game: Game; prompt: PromptState | null }) {
   const canTalk = !!prompt
   const use = prompt?.kind === 'use'
-  const portal = prompt?.icon === 'portal'
   return (
     <>
       <Joystick game={game} />
@@ -293,8 +323,8 @@ function TouchControls({ game, prompt }: { game: Game; prompt: PromptState | nul
           />
           <SprintBtn game={game} style={{ right: `calc(${UNIT} * 1.62)`, bottom: `calc(${UNIT} * 1.42)` }} />
           <ActionBtn
-            label={use ? (portal ? '🌀' : '💻') : '💬'}
-            sub={use ? (portal ? 'ВОЙТИ' : 'ВКЛЮЧИТЬ') : 'ГОВОРИТЬ'}
+            label={use ? '💻' : '💬'}
+            sub={use ? 'ВКЛЮЧИТЬ' : 'ГОВОРИТЬ'}
             color="linear-gradient(180deg,#60a5fa,#2563eb)"
             size={1.1}
             highlight={canTalk}
@@ -318,6 +348,7 @@ export default function App() {
   const [progress, setProgress] = useState<ProgressState>({ bits: 0, total: 0, pct: 0, packets: 0, level: 'forest', levelName: 'Лес Интернета' })
   const [toast, setToast] = useState<{ msg: string; id: number } | null>(null)
   const [quest, setQuest] = useState<QuestState | null>(null)
+  const [marker, setMarker] = useState<MarkerState | null>(null)
   const [fade, setFade] = useState({ alpha: 0, ms: 0 })
   const [curtain, setCurtain] = useState({ alpha: 0, ms: 0 })
   const [cutscene, setCutscene] = useState(false)
@@ -349,6 +380,7 @@ export default function App() {
       onDialog: setDialog,
       onPrompt: setPrompt,
       onQuest: setQuest,
+      onMarker: setMarker,
       onProgress: (p) => {
         setProgress(p)
         if (lastPackets.current >= 0 && p.packets > lastPackets.current) setPulse((x) => x + 1)
@@ -371,6 +403,7 @@ export default function App() {
         setToast(null)
         setCard(null)
         setCutscene(false)
+        setMarker(null)
         setCurtain({ alpha: 0, ms: 0 })
         setMenuTick((t) => t + 1)
       },
@@ -546,7 +579,7 @@ export default function App() {
             if (open) {
               g?.audio.setMusicLevel(0)
               void exitFullscreen()
-            } else g?.audio.setMusicLevel(0.55)
+            } else g?.audio.setMusicLevel(MUSIC_BASE)
           }}
           inputMode={inputMode}
           padStyle={padStyle}
@@ -587,9 +620,8 @@ export default function App() {
                   {quest.stage === 1 && (
                     <div className="mt-1 flex items-center gap-2">
                       {quest.keys.map((got, i) => (
-                        <span key={i} className="flex items-center gap-1 text-[10px] text-white/80 sm:text-xs" title={['Башня', 'Крыша', 'Ящик'][i]}>
+                        <span key={i} className="flex items-center" title={got ? 'Ключ найден' : 'Ключ ещё не найден'}>
                           <KeyIcon got={got} />
-                          {['башня', 'крыша', 'ящик'][i]}
                         </span>
                       ))}
                     </div>
@@ -656,6 +688,8 @@ export default function App() {
             </div>
           )}
 
+          {marker && !dialog && !cutscene && <GoalMarker m={marker} />}
+
           {prompt && !dialog && !touch && (
             <button
               onClick={() => gameRef.current?.interact()}
@@ -663,7 +697,7 @@ export default function App() {
               style={{ transform: 'translateX(-50%)' }}
             >
               <span className="rounded-lg bg-[#2b2090] px-2.5 py-0.5 text-base text-white">{pad ? L.x : 'E'}</span>
-              {prompt.kind === 'use' ? `${prompt.icon === 'portal' ? '🌀' : '💻'} ${prompt.text}` : `Поговорить: ${prompt.text}`}
+              {prompt.kind === 'use' ? `💻 ${prompt.text}` : `Поговорить: ${prompt.text}`}
             </button>
           )}
           {prompt && !dialog && touch && (
@@ -671,7 +705,7 @@ export default function App() {
               className="anim-pop pointer-events-none absolute left-1/2 z-10 -translate-x-1/2 rounded-full border-4 border-[#1d1458] bg-white px-4 py-1 text-sm text-[#2b2090] shadow-xl"
               style={{ transform: 'translateX(-50%)', bottom: 'max(14px, calc(env(safe-area-inset-bottom) + 10px))' }}
             >
-              {prompt.kind === 'use' ? (prompt.icon === 'portal' ? '🌀' : '💻') : '💬'} {prompt.text}
+              {prompt.kind === 'use' ? '💻' : '💬'} {prompt.text}
             </div>
           )}
 

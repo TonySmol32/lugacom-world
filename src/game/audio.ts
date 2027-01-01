@@ -1,5 +1,8 @@
 import musicUrl from '../assets/soundtrack.mp3'
 
+/** Базовая громкость саундтрека при ползунке «Музыка» на 100% (раньше было 0.55 — слишком громко) */
+export const MUSIC_BASE = 0.26
+
 /** Звуковые эффекты на WebAudio (процедурные) + саундтрек из mp3 */
 export class GameAudio {
   private ctx: AudioContext | null = null
@@ -7,7 +10,7 @@ export class GameAudio {
   muted = false
   private el: HTMLAudioElement | null = null
   private blobUrl: string | null = null
-  private musicVol = 0.55
+  private musicVol = MUSIC_BASE
   /** пользовательская громкость (настройки) */
   private sfxVol = 1
   private musicScale = 1

@@ -5,6 +5,7 @@ import type { FullscreenApi } from './fullscreen'
 import { KEY_TO_NAV, type NavDir } from './nav'
 import { PacketIcon } from './PacketCounter'
 import { SettingsPanel } from './SettingsPanel'
+import { HeroesPanel } from './HeroesPanel'
 
 export interface MainMenuProps {
   /** ландшафт: колонка слева, персонаж справа; портрет: заголовок сверху, кнопки снизу */
@@ -29,7 +30,7 @@ export interface MainMenuProps {
   navRef: MutableRefObject<((d: NavDir) => void) | null>
 }
 
-type ItemId = 'new' | 'continue' | 'settings' | 'exit'
+type ItemId = 'new' | 'continue' | 'heroes' | 'settings' | 'exit'
 
 const ICONS: Record<ItemId, ReactNode> = {
   new: (
@@ -41,6 +42,15 @@ const ICONS: Record<ItemId, ReactNode> = {
     <svg viewBox="0 0 24 24" className="h-[1.2em] w-[1.2em]" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
       <path d="M5 5v14" />
       <path d="M10 5l9 7-9 7z" fill="currentColor" />
+    </svg>
+  ),
+  heroes: (
+    <svg viewBox="0 0 24 24" className="h-[1.2em] w-[1.2em]" fill="currentColor" aria-hidden>
+      <ellipse cx="5.6" cy="10.4" rx="2.1" ry="2.7" />
+      <ellipse cx="10" cy="6" rx="2.1" ry="2.7" />
+      <ellipse cx="14" cy="6" rx="2.1" ry="2.7" />
+      <ellipse cx="18.4" cy="10.4" rx="2.1" ry="2.7" />
+      <path d="M12 11.2c-3.2 0-6.2 3.3-6.2 5.9 0 1.9 1.7 2.9 3.5 2.4 1-.3 1.8-.6 2.7-.6s1.7.3 2.7.6c1.8.5 3.5-.5 3.5-2.4 0-2.6-3-5.9-6.2-5.9z" />
     </svg>
   ),
   settings: (
@@ -60,6 +70,7 @@ const ICONS: Record<ItemId, ReactNode> = {
 const TONES: Record<ItemId, string> = {
   new: 'from-[#7dff9a] to-[#1fc95a] text-[#0d3a1c] shadow-[0_6px_0_#157a3a]',
   continue: 'from-[#ffe97a] to-[#ffb020] text-[#5a2e00] shadow-[0_6px_0_#b36b00]',
+  heroes: 'from-[#ffb8f2] to-[#c65ae6] text-[#3a0a4a] shadow-[0_6px_0_#8a2a9e]',
   settings: 'from-[#8fc2ff] to-[#3f7bf0] text-[#0c1f66] shadow-[0_6px_0_#234bb0]',
   exit: 'from-[#ff9ab0] to-[#e0453a] text-[#4a0d18] shadow-[0_6px_0_#a02024]',
 }
@@ -123,12 +134,13 @@ function Confirm({
 
 export function MainMenu(p: MainMenuProps) {
   const side = p.side
-  const [view, setView] = useState<'main' | 'settings'>('main')
+  const [view, setView] = useState<'main' | 'settings' | 'heroes'>('main')
   const [sel, setSel] = useState(p.canContinue ? 1 : 0)
   const [confirm, setConfirm] = useState<null | 'new' | 'exit'>(null)
   const [csel, setCsel] = useState(0)
   const [bye, setBye] = useState(false)
   const settingsNav = useRef<((d: NavDir) => void) | null>(null)
+  const heroesNav = useRef<((d: NavDir) => void) | null>(null)
   // сохранение определяется чуть позже первого кадра меню; после удаления сохранения «Продолжить» гаснет
   const canCont = p.canContinue
   useEffect(() => {
@@ -145,6 +157,7 @@ export function MainMenu(p: MainMenuProps) {
       sub: p.canContinue ? `${p.continueName}` : 'пока нет сохранения',
       disabled: !p.canContinue,
     },
+    { id: 'heroes', label: 'ГЕРОИ', sub: 'все звери этого мира' },
     { id: 'settings', label: 'НАСТРОЙКИ' },
     { id: 'exit', label: 'ВЫХОД' },
   ]
@@ -173,7 +186,8 @@ export function MainMenu(p: MainMenuProps) {
       } else p.onNewGame()
     } else if (id === 'continue') {
       if (p.canContinue) p.onContinue()
-    } else if (id === 'settings') setView('settings')
+    } else if (id === 'heroes') setView('heroes')
+    else if (id === 'settings') setView('settings')
     else {
       setCsel(0)
       setConfirm('exit')
@@ -200,6 +214,10 @@ export function MainMenu(p: MainMenuProps) {
     }
     if (view === 'settings') {
       settingsNav.current?.(d)
+      return
+    }
+    if (view === 'heroes') {
+      heroesNav.current?.(d)
       return
     }
     if (d === 'up' || d === 'down') {
@@ -327,6 +345,8 @@ export function MainMenu(p: MainMenuProps) {
           navRef={settingsNav}
         />
       )}
+
+      {view === 'heroes' && <HeroesPanel onBack={() => setView('main')} navRef={heroesNav} />}
 
       {confirm === 'new' && (
         <Confirm

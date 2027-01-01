@@ -5,7 +5,7 @@ import { CHECKPOINTS, FINISH_S, GOAL, HOUSE_DOOR, buildWorld, pathYaw, toWorld, 
 import { buildFair } from './fair'
 import { COMPUTER_TOAST, INTRO_LINES, NPCS, owlLines, type Line, type NpcDef, type OwlTag } from './dialogs'
 import { Particles } from './particles'
-import { GameAudio } from './audio'
+import { GameAudio, MUSIC_BASE } from './audio'
 import { clamp, lerp, lerpAngle, makeTextSprite } from './materials'
 import { Haptics, PadInput, type InputMode, type PadStyle } from './input'
 import { loadSave, resetSave, writeSave, type SaveData } from './save'
@@ -38,7 +38,7 @@ export interface ProgressState {
 export interface PromptState {
   text: string
   kind: 'talk' | 'use'
-  icon?: 'computer' | 'portal'
+  icon?: 'computer'
 }
 
 /** Квест Филина для плашки на экране */
@@ -49,12 +49,27 @@ export interface QuestState {
   hint: string
 }
 
+/** Маркер цели на экране: куда идти (Филин, компьютер) */
+export interface MarkerState {
+  /** позиция в пикселях контейнера (если цель за краем экрана — у самого края) */
+  x: number
+  y: number
+  onScreen: boolean
+  /** куда повернуть стрелку, градусы (0 — вправо) */
+  angle: number
+  /** расстояние до цели, м */
+  dist: number
+  label: string
+}
+
 export interface GameCallbacks {
   onDialog: (s: DialogState | null) => void
   onPrompt: (p: PromptState | null) => void
   onProgress: (p: ProgressState) => void
   /** состояние квеста (null — на этом уровне квеста нет) */
   onQuest?: (q: QuestState | null) => void
+  /** маркер цели на экране (null — прятать) */
+  onMarker?: (m: MarkerState | null) => void
   onToast: (msg: string, ms?: number) => void
   /** затемнение экрана при переходах между уровнями */
   onFade: (alpha: number, ms: number) => void
@@ -193,6 +208,8 @@ export class Game {
   private idleT = 0
   private dustT = 0
   private introTurn = 0
+  private introFace = Math.PI
+  private markerKey = ''
   private inWater = false
   private airT = 0
 
@@ -382,8 +399,9 @@ export class Game {
 
   private resetCamera() {
     const free = this.world.freeCam
-    this.camYaw = free ? 0 : 1
-    this.camOff = 0
+    // на ярмарке камера встаёт за спину герою: в начале он смотрит на компьютер, с которого прибыл
+    this.camYaw = free ? this.facing + Math.PI : 1
+    this.camOff = free ? this.camYaw : 0
     this.camPitch = free ? 0.4 : 0.36
     this.camDistTarget = free ? 9.4 : 8.8
     this.camFocus.set(this.pos.x, this.pos.y + 1.2, this.pos.z)
@@ -439,7 +457,8 @@ export class Game {
     const free = this.world.freeCam
     this.camDistTarget = free ? 9.4 : 8.8
     this.camPitch = free ? 0.4 : 0.36
-    this.camOff = 0
+    // на ярмарке камера встаёт за спину герою (в начале — лицом к компьютеру)
+    this.camOff = free ? this.facing + Math.PI : 0
     this.introTurn = 0
   }
 
@@ -452,7 +471,7 @@ export class Game {
     this.introTurn = Math.hypot(this.pos.x - sp.x, this.pos.z - sp.z) < 2 ? 1.1 : 0
     if (this.level === 'fair') {
       this.cb.onLevelTitle(this.world.name, 'Площадь праздника')
-      this.cb.onToast('Ярмарка ещё не началась. Собирай пакеты данных, а загляни к Филину — его домик на холме на севере!', 5200)
+      this.cb.onToast(this.fairHint(), 5200)
     } else {
       this.cb.onToast(`Беги вперёд по лесу к компьютеру! ${this.jumpHint()}`, 4200)
     }
@@ -511,7 +530,7 @@ export class Game {
     this.rig.root.visible = true
     this.resetCamera()
     this.introTurn = 0.6
-    this.audio.setMusicLevel(0.55)
+    this.audio.setMusicLevel(MUSIC_BASE)
     this.emitProgress(true)
   }
 
@@ -543,6 +562,8 @@ export class Game {
     this.introTurn = 0
     this.promptKey = ''
     this.cb.onPrompt(null)
+    this.markerKey = ''
+    this.cb.onMarker?.(null)
     this.cb.onExit?.()
   }
 
@@ -1567,6 +1588,7 @@ export class Game {
     this.spin = 0
     this.chain = 0
     this.facing = sp.facing
+    this.introFace = sp.facing
   }
 
   private respawn() {
@@ -1616,7 +1638,7 @@ export class Game {
     const hs = Math.hypot(v.x, v.z)
     if (this.introTurn > 0) {
       this.introTurn -= dt
-      this.facing = lerpAngle(this.facing, Math.PI, 1 - Math.exp(-6 * dt))
+      this.facing = lerpAngle(this.facing, this.introFace, 1 - Math.exp(-6 * dt))
     } else if (hs > 0.6 && !this.pounding && canControl) {
       this.facing = lerpAngle(this.facing, Math.atan2(v.x, v.z), 1 - Math.exp(-16 * dt))
     }
@@ -1777,7 +1799,7 @@ export class Game {
     const real = hits.filter((h) => !h.locked)
     if (!real.length) {
       this.audio.bit()
-      this.cb.onToast('Этот ящик пока не открыть. Сначала поднимись к Филину — он расскажет про ключи!', 3800)
+      this.cb.onToast('Этот ящик пока не поддаётся… Может, Филин на холме знает, в чём дело?', 3800)
       return
     }
     for (const h of real) {
@@ -1820,13 +1842,13 @@ export class Game {
       hint = 'Деревянная лестница за ярмаркой, на севере, ведёт к его домику'
     } else if (stage === 1 && n < 3) {
       title = `Найди 3 ключа: ${n}/3`
-      hint = 'Ищи золотые лучи света: башня, крыша, ящик'
+      hint = 'Они спрятаны где-то на ярмарке и вокруг неё. Исследуй всё вокруг!'
     } else if (stage === 1) {
       title = 'Все ключи собраны!'
-      hint = 'Вернись к Филину — его домик на холме'
+      hint = 'Отнеси их Филину — иди к маркеру, его домик на холме'
     } else {
-      title = 'Портал открыт!'
-      hint = 'Заходи в портал рядом с домиком Филина'
+      title = 'Путь открыт!'
+      hint = 'Вернись к компьютеру у входа — он перенесёт тебя к дому Филина'
     }
     const key = `${stage}|${m}`
     if (key === this.lastQuestKey) return
@@ -1847,7 +1869,7 @@ export class Game {
     const n = [1, 2, 4].filter((b) => this.save.keys & b).length
     this.syncQuest()
     if (n >= 3) {
-      this.cb.onToast('Все три ключа у тебя! 🗝️🗝️🗝️ Скорее к Филину в домик на холме!', 5200)
+      this.cb.onToast('Все три ключа у тебя! 🗝️🗝️🗝️ Скорее к Филину — над его домиком горит маркер!', 5200)
     } else this.cb.onToast(`Ключ найден! 🗝️ Собрано ${n} из 3`, 3000)
   }
 
@@ -1862,25 +1884,94 @@ export class Game {
       this.save.quest = 2
       writeSave(this.save)
       this.syncQuest()
-      const pp = this.world.quest!.portalPos
-      this.particles.burst(pp.x, pp.y + 2.2, pp.z, 60, 7, [0x59e0ff, 0x9fffd8, 0xffffff, 0xb48cff], 0.22, 1.3, 5, -2)
+      const pp = this.world.computerPos
+      this.particles.burst(pp.x, pp.y + 1.6, pp.z, 60, 7, [0x59e0ff, 0x9fffd8, 0xffffff, 0xb48cff], 0.22, 1.3, 5, -2)
       this.audio.teleport()
       this.haptics.finish()
-      this.cb.onToast('Портал открыт! Он светится рядом с домиком Филина ✨', 4800)
+      this.cb.onToast('Компьютер, через который ты пришёл, включён! Он ждёт тебя у входа на ярмарку ✨', 5200)
     }
   }
 
-  /** пока вместо следующего уровня — заглушка */
-  private enterPortal() {
-    const pp = this.world.quest!.portalPos
-    this.audio.teleport()
-    this.haptics.finish()
-    this.particles.burst(pp.x, pp.y + 2.2, pp.z, 40, 6, [0x59e0ff, 0x9fffd8, 0xffffff], 0.2, 1.1, 5, -2)
-    this.cb.onToast('За порталом — дом Филина, а в нём торт для всей ярмарки! 🎂 Уровень с тортом появится совсем скоро.', 5600)
+  /** маркер цели на экране: к Филину (в начале и когда собраны все ключи) или к компьютеру (когда путь открыт) */
+  private updateMarker() {
+    let target: THREE.Vector3 | null = null
+    let label = ''
+    const q = this.world.quest
+    if (this.mode === 'play' && !this.cut && !this.teleporting && this.level === 'fair' && q) {
+      const st = this.save.quest
+      if (st === 0 || (st === 1 && this.save.keys === 7)) {
+        target = q.owlPos.clone()
+        target.y += 4.4
+        label = 'Филин Бубо'
+      } else if (st >= 2) {
+        target = this.world.computerPos.clone()
+        target.y += 3.6
+        label = 'Компьютер'
+      }
+    }
+    if (!target) {
+      if (this.markerKey !== '') {
+        this.markerKey = ''
+        this.cb.onMarker?.(null)
+      }
+      return
+    }
+    const w = this.container.clientWidth
+    const h = this.container.clientHeight
+    this.camera.updateMatrixWorld()
+    const dist = Math.round(Math.hypot(target.x - this.pos.x, target.z - this.pos.z))
+    const v = target.clone().project(this.camera)
+    const behind = v.z > 1
+    let nx = behind ? -v.x : v.x
+    let ny = behind ? -v.y : v.y
+    const onScreen = !behind && Math.abs(nx) < 0.9 && Math.abs(ny) < 0.82
+    if (!onScreen) {
+      const k = Math.max(Math.abs(nx) / 0.9, Math.abs(ny) / 0.82, 1e-4)
+      nx /= k
+      ny /= k
+    }
+    const x = Math.round((nx * 0.5 + 0.5) * w)
+    const y = Math.round((-ny * 0.5 + 0.5) * h)
+    const angle = Math.round((Math.atan2(-ny * h, nx * w) * 180) / Math.PI)
+    // рядом с целью маркер не нужен
+    if (dist < 6 && this.level === 'fair' && this.save.quest >= 2) {
+      if (this.markerKey !== '') {
+        this.markerKey = ''
+        this.cb.onMarker?.(null)
+      }
+      return
+    }
+    const key = `${label}|${x}|${y}|${onScreen}|${angle}|${dist}`
+    if (key === this.markerKey) return
+    this.markerKey = key
+    this.cb.onMarker?.({ x, y, onScreen, angle, dist, label })
+  }
+
+  /** подсказка «что делать дальше» на ярмарке */
+  private fairHint() {
+    const st = this.save.quest
+    if (st === 0) return 'Ярмарка ещё не началась. Собирай пакеты данных, а загляни к Филину — его домик на холме на севере!'
+    if (st === 1) return this.save.keys === 7 ? 'Все ключи собраны — неси их Филину!' : 'Найди три ключа для Филина — они спрятаны где-то на ярмарке.'
+    return 'Компьютер у входа включён — он перенесёт тебя к дому Филина.'
+  }
+
+  /** компьютер на ярмарке: после квеста — дорога дальше, до квеста — закрыт */
+  private useFairComputer() {
+    if (this.save.quest >= 2) {
+      this.startTeleport('cake')
+      return
+    }
+    const pp = this.world.computerPos
+    this.audio.gasp()
+    this.particles.burst(pp.x, pp.y + 1.6, pp.z, 14, 3, [0x59e0ff, 0xffffff], 0.16, 0.8, 3, -3)
+    this.cb.onToast(
+      this.save.quest === 0 ? 'Компьютер не отвечает. Попроси совета у Филина — его домик на холме, на севере.' : 'Компьютер просит пароль. Найди три ключа и отнеси их Филину!',
+      3800,
+    )
   }
 
   // ---------------------------------------------------------------- телепорт
-  private startTeleport() {
+  private startTeleport(dest: 'fair' | 'cake' = 'fair') {
     this.teleporting = { t0: this.time }
     this.world.setComputerOn(true)
     this.audio.teleport()
@@ -1889,7 +1980,19 @@ export class Game {
     this.promptKey = ''
     this.cb.onToast(COMPUTER_TOAST, 2400)
     this.scheduled.push({ t: this.time + 0.95, fn: () => this.cb.onFade(1, 450) })
-    this.scheduled.push({ t: this.time + 1.5, fn: () => this.arriveAtFair() })
+    this.scheduled.push({ t: this.time + 1.5, fn: () => (dest === 'fair' ? this.arriveAtFair() : this.arriveAtCake()) })
+  }
+
+  /** пока уровень с тортом не готов: короткий телепорт туда и обратно */
+  private arriveAtCake() {
+    if (!this.teleporting) return
+    this.teleporting = null
+    this.world.setComputerOn(false)
+    this.arriveAt = this.time
+    this.digitize = 1
+    this.audio.star()
+    this.cb.onFade(0, 900)
+    this.cb.onToast('Дом Филина уже виден вдали, а в нём — торт для всей ярмарки! 🎂 Этот уровень появится совсем скоро — загляни позже.', 6500)
   }
 
   private arriveAtFair() {
@@ -2049,18 +2152,18 @@ export class Game {
       useComputer = Math.hypot(this.pos.x - cp.x, this.pos.z - cp.z) < 3.6
     }
 
-    // портал у домика Филина (когда пароль вспомнен)
-    let usePortal = false
-    if (this.mode === 'play' && !this.cut && this.level === 'fair' && this.save.quest >= 2 && !this.teleporting && !this.dialog && this.grounded && this.world.quest) {
-      const pp = this.world.quest.portalPos
-      usePortal = Math.hypot(this.pos.x - pp.x, this.pos.z - pp.z) < 3.1 && Math.abs(this.pos.y - pp.y) < 2
+    // тот же компьютер стоит и на ярмарке, у входа: через него мы прибыли и через него уйдём дальше
+    let useFair = false
+    if (this.mode === 'play' && !this.cut && this.level === 'fair' && !this.teleporting && !this.dialog && this.grounded) {
+      const cp = this.world.computerPos
+      useFair = Math.hypot(this.pos.x - cp.x, this.pos.z - cp.z) < 3.4
     }
 
     // подсказка «нажми E»
     let prompt: PromptState | null = null
     if (this.mode === 'play' && !this.dialog && !this.teleporting && !this.cut) {
       if (useComputer) prompt = { text: 'Включить компьютер', kind: 'use', icon: 'computer' }
-      else if (usePortal) prompt = { text: 'Войти в портал', kind: 'use', icon: 'portal' }
+      else if (useFair) prompt = { text: this.save.quest >= 2 ? 'Включить компьютер' : 'Осмотреть компьютер', kind: 'use', icon: 'computer' }
       else if (nearest) prompt = { text: `${nearest.def.species} ${nearest.def.name}`, kind: 'talk' }
     }
     const pkey = prompt ? `${prompt.kind}:${prompt.text}` : ''
@@ -2076,7 +2179,7 @@ export class Game {
         if (this.dialog) this.advanceDialog()
         else if (this.interactQueued && this.grounded) {
           if (useComputer) this.startTeleport()
-          else if (usePortal) this.enterPortal()
+          else if (useFair) this.useFairComputer()
           else if (nearest) this.startDialog(nearest)
         }
       }
@@ -2106,6 +2209,8 @@ export class Game {
         this.facing = lerpAngle(this.facing, Math.atan2(dx, dz), 1 - Math.exp(-10 * dt))
       }
     }
+
+    this.updateMarker()
 
     // «оцифровка» при телепорте и появление на новом месте
     if (this.teleporting) {
