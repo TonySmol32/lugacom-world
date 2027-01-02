@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { noiseTexture, smooth } from './materials'
-import { CORR_END, GLADE_S0, trailProject, type Proj } from './trailPath'
+import { CORR_END, GLADE_S0, PLATEAU_END, riverW, riverX, trailProject, type Proj } from './trailPath'
 import { TRAIL_WATER_Y, fbm, terrainFrom, vnoise } from './trailTerrain'
 
 // =====================================================================
@@ -333,7 +333,7 @@ export function plantTrail(
       // коридор: тропа и её обочины свободны
       if (s < CORR_END + 1 && d < 7.6 + fbm(px * 0.2, pz * 0.2) * 2.2) continue
       // опушка и подъём к ней: поляна остаётся чистой
-      if (gs > GLADE_S0 - 6 && gs < 300 && Math.abs(px) < 13.8) continue
+      if (gs > GLADE_S0 - 6 && gs < PLATEAU_END + 6 && Math.abs(px) < 13.8) continue
       // под платформами подъёма — низкорослый лес, чтобы подниматься над кронами
       if (blocked(px, pz, 3.4)) continue
       // склоны не круче 1.15 (обрывы голые)
@@ -369,7 +369,8 @@ export function plantTrail(
       if (d > 46 || s > 352 || s < -38) continue
       const h = terrainFrom(px, pz, s, d)
       const gs = -pz
-      const inGlade = gs > GLADE_S0 - 6 && gs < 300 && Math.abs(px) < 13.8
+      // дальняя часть плато — открытый луг с рекой: цветы и трава растут, но не в воде
+      const inGlade = gs > GLADE_S0 - 6 && Math.abs(px) < 13.8 && (gs < 300 || Math.abs(px - riverX(gs)) < riverW(gs) / 2 + 1.2)
       const onDirt = s < CORR_END && s > -40 && Math.abs(pr.lat - 0.8 * Math.sin(s * 0.13)) < 1.9
       const blk = blocked(px, pz, 0.6)
       // берег и вода
@@ -406,7 +407,7 @@ export function plantTrail(
     }
   }
   // опушка с боков: цветы и трава на плато за палисадником
-  for (let gs = GLADE_S0 - 2; gs < 292; gs += 2.4) {
+  for (let gs = GLADE_S0 - 2; gs < 420; gs += 2.4) {
     for (const sd of [-1, 1]) {
       for (let k = 0; k < 2; k++) {
         const px = sd * (13.2 + rand() * 13)

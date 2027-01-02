@@ -1492,6 +1492,9 @@ export function buildFair(): World {
     spinCrates,
     fader,
     quest: { ...quest, sync: syncQuest },
+    showPackets: (on: boolean) => {
+      packets.group.visible = on
+    },
     setEmpty: (on: boolean) => {
       if (on === emptied) return
       emptied = on

@@ -4,8 +4,9 @@ import { taperGeo } from './pixel'
 import { glowTexture } from './packets'
 import { canvasTexture } from './level'
 import { TRAIL_WATER_Y } from './trailTerrain'
+import { GLADE_S0, GLADE_Y, PLATEAU_END, riverW, riverX } from './trailPath'
 
-const GLADE_S0_LOCAL = 190
+const GLADE_S0_LOCAL = GLADE_S0
 
 // =====================================================================
 //  Декорации «Тропы Филина»: скальные платформы-столбы, лес по склонам ущелья,
@@ -296,14 +297,16 @@ export function buildButterflies(ctx: ScenCtx, spots: { x: number; y: number; z:
   })
 }
 
-// ------------------------------------------------------------------ водопад
+// ------------------------------------------------------------------ река и водопад
 /**
- * Ручей по лужайке, падающий с обрыва: одна лента по профилю рельефа с бегущей текстурой,
- * пара светящихся «брызг» и заводь у подножия. Один draw call на ленту — почти бесплатно.
- * z0 — начало ручья на плато, z1 — подножие обрыва (оба отрицательные: z = -s).
+ * Река берёт начало на самом краю карты (у подножия дальних гор), извивается по всей лужайке
+ * мимо домика Филина, утёнка и прудика, и падает с обрыва водопадом.
+ * Одна лента по профилю рельефа с бегущей текстурой (один draw call), подмоченные берега,
+ * камни, камыши и цветы у воды, пена на кромке, заводь и брызги у подножия.
+ * На дальнем конце вода плавно растворяется в дымке (альфа по вершинам).
  */
-export function buildWaterfall(ctx: ScenCtx, x: number, z0: number, z1: number, width: number) {
-  const { group, updaters, terrain } = ctx
+export function buildRiver(ctx: ScenCtx) {
+  const { group, updaters, terrain, rand } = ctx
   const tex = canvasTexture(64, 128, (c) => {
     const g = c.createLinearGradient(0, 0, 64, 0)
     g.addColorStop(0, '#7fdcff')
@@ -318,56 +321,154 @@ export function buildWaterfall(ctx: ScenCtx, x: number, z0: number, z1: number, 
     }
   })
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping
-  const N = 40
-  const pos: number[] = []
-  const uv: number[] = []
-  const idx: number[] = []
-  let run = 0
-  let prev: [number, number, number] | null = null
-  for (let k = 0; k <= N; k++) {
-    const z = z0 + (z1 - z0) * (k / N)
-    const onCliff = z > -GLADE_S0_LOCAL + 0.2
-    const y = terrain(x, z) + (onCliff ? 0.35 : 0.07)
-    const zz = z + (onCliff ? 0.6 : 0)
-    if (prev) run += Math.hypot(y - prev[1], zz - prev[2])
-    prev = [x, y, zz]
-    pos.push(x - width / 2, y, zz, x + width / 2, y, zz)
-    uv.push(0, run / 5, 1, run / 5)
-    if (k > 0) {
-      const a = (k - 1) * 2
-      idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3)
-    }
+
+  // точки оси: от подножия обрыва вверх по течению до самого истока (gs = -z)
+  const GS_FOOT = 183.4
+  const samples: number[] = []
+  for (let gs = GS_FOOT; gs < 208; gs += 0.6) samples.push(gs)
+  for (let gs = 208; gs < PLATEAU_END; gs += 2.6) samples.push(gs)
+  samples.push(PLATEAU_END)
+  const FADE0 = PLATEAU_END - 70
+  const x0 = riverX(GS_FOOT)
+
+  /** лента по оси реки; widen — запас по ширине (берег), lift — подъём над землёй */
+  const ribbon = (widen: number, lift: number, alphaMul: number, fade: boolean) => {
+    const pos: number[] = []
+    const uv: number[] = []
+    const col: number[] = []
+    const idx: number[] = []
+    let run = 0
+    let prev: [number, number, number] | null = null
+    samples.forEach((gs, k) => {
+      const z = -gs
+      const cx = riverX(gs)
+      const onCliff = gs < GLADE_S0_LOCAL - 0.2
+      // касательная: для ширины по нормали к течению
+      const dx = riverX(gs + 0.5) - riverX(gs - 0.5)
+      const len = Math.hypot(dx, 1)
+      const nx = 1 / len
+      const nz = dx / len
+      const w = (riverW(gs) + widen) / 2
+      const far = Math.max(0, (gs - 250) / (PLATEAU_END - 250))
+      const y = terrain(cx, z) + (onCliff ? 0.35 : lift + far * 0.22)
+      const zz = z + (onCliff ? 0.6 : 0)
+      if (prev) run += Math.hypot(y - prev[1], zz - prev[2], cx - prev[0])
+      prev = [cx, y, zz]
+      pos.push(cx - nx * w, y, zz - nz * w, cx + nx * w, y, zz + nz * w)
+      uv.push(0, run / 5, 1, run / 5)
+      const a = alphaMul * (fade ? 1 - Math.max(0, (gs - FADE0) / (PLATEAU_END - FADE0)) : 1)
+      col.push(1, 1, 1, a, 1, 1, 1, a)
+      if (k > 0) {
+        const a0 = (k - 1) * 2
+        idx.push(a0, a0 + 2, a0 + 1, a0 + 1, a0 + 2, a0 + 3)
+      }
+    })
+    const geo = new THREE.BufferGeometry()
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 4))
+    geo.setIndex(idx)
+    geo.computeBoundingSphere()
+    return geo
   }
-  const geo = new THREE.BufferGeometry()
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
-  geo.setIndex(idx)
-  geo.computeBoundingSphere()
-  const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.88, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }))
-  m.castShadow = false
-  m.receiveShadow = false
-  m.userData.noMerge = true
-  group.add(m)
+  // мокрый берег под водой
+  const bank = new THREE.Mesh(
+    ribbon(1.5, 0.045, 0.55, true),
+    new THREE.MeshBasicMaterial({ color: 0x3f7a44, vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 }),
+  )
+  bank.userData.noMerge = true
+  bank.renderOrder = 1
+  group.add(bank)
+  const water = new THREE.Mesh(
+    ribbon(0, 0.075, 0.9, true),
+    new THREE.MeshBasicMaterial({ map: tex, vertexColors: true, transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }),
+  )
+  water.castShadow = false
+  water.receiveShadow = false
+  water.userData.noMerge = true
+  water.renderOrder = 2
+  group.add(water)
+
+  // пена на самой кромке обрыва
+  const foam = new THREE.Mesh(
+    new THREE.PlaneGeometry(riverW(GLADE_S0_LOCAL) + 0.9, 0.9).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.6, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -6 }),
+  )
+  foam.position.set(x0, GLADE_Y + 0.11, -(GLADE_S0_LOCAL + 0.35))
+  foam.userData.noMerge = true
+  foam.renderOrder = 3
+  group.add(foam)
+
   // заводь и брызги у подножия
-  const by = Math.max(terrain(x, z1), TRAIL_WATER_Y) + 0.06
+  const by = Math.max(terrain(x0, -GS_FOOT), TRAIL_WATER_Y) + 0.06
   const pool = new THREE.Mesh(new THREE.CircleGeometry(3.4, 20).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xbff4ff, transparent: true, opacity: 0.55, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }))
-  pool.position.set(x, by, z1 + 1.2)
+  pool.position.set(x0, by, -GS_FOOT + 1.2)
   pool.userData.noMerge = true
   group.add(pool)
   const mist: THREE.Sprite[] = []
   for (let i = 0; i < 3; i++) {
     const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0xe8fbff, transparent: true, opacity: 0.5, depthWrite: false, blending: THREE.AdditiveBlending }))
-    sp.position.set(x + (i - 1) * 1.1, by + 0.9 + i * 0.3, z1 + 0.7)
+    sp.position.set(x0 + (i - 1) * 1.1, by + 0.9 + i * 0.3, -GS_FOOT + 0.7)
     sp.scale.setScalar(4.2)
     group.add(sp)
     mist.push(sp)
   }
   updaters.push((t) => {
-    tex.offset.y = -t * 0.85
+    tex.offset.y = t * 0.85
     mist.forEach((sp, i) => {
       const k = 0.5 + 0.5 * Math.sin(t * 1.7 + i * 2.1)
       ;(sp.material as THREE.SpriteMaterial).opacity = 0.3 + 0.3 * k
       sp.scale.setScalar(3.6 + k * 1.6)
     })
   })
+
+  // ---- берега: камни, камыши, цветочки (вокруг домика и прудика — гуще, дальше — реже)
+  const rockGeo = new THREE.DodecahedronGeometry(1, 0)
+  const reedTop = new THREE.CylinderGeometry(0.06, 0.06, 0.32, 6)
+  const PONDS = { a: 265, b: 273 } // здесь стоит прудик: берег украшен в trailDecor
+  for (let gs = 193; gs < 340; gs += gs < 290 ? 1.9 : 3.4) {
+    if (gs > PONDS.a && gs < PONDS.b) continue
+    for (const side of [-1, 1]) {
+      if (rand() < 0.22) continue
+      const gj = gs + (rand() - 0.5) * 1.6
+      const off = riverW(gj) / 2 + 0.25 + rand() * 1.0
+      const x = riverX(gj) + side * off
+      const z = -gj
+      const y = terrain(x, z)
+      const r = rand()
+      if (r < 0.42) {
+        const sc = 0.32 + rand() * 0.5
+        const m = mesh(rockGeo, rand() < 0.5 ? 0x9b95bd : 0x8d8aa8, x, y + sc * 0.25, z, group, { flat: true })
+        m.scale.set(sc * (0.9 + rand() * 0.5), sc * 0.62, sc * (0.8 + rand() * 0.4))
+        m.rotation.set(rand() * 0.4, rand() * 3, rand() * 0.4)
+      } else if (r < 0.74) {
+        for (let k = 0; k < 4; k++) {
+          const rx = x + (rand() - 0.5) * 0.7
+          const rz = z + (rand() - 0.5) * 0.7
+          const h = 1.0 + rand() * 0.8
+          box(0.04, h, 0.04, 0x4a9a3a, rx, y + h / 2, rz, group, { plain: true })
+          if (k % 2 === 0) mesh(reedTop, 0x6b3f22, rx, y + h + 0.05, rz, group, { plain: true }).castShadow = false
+        }
+      } else {
+        for (let k = 0; k < 3; k++) {
+          const f = mesh(new THREE.OctahedronGeometry(0.13, 0), FLOWER[Math.floor(rand() * FLOWER.length)], x + (rand() - 0.5) * 0.9, y + 0.3, z + (rand() - 0.5) * 0.9, group, { plain: true })
+          f.castShadow = false
+        }
+      }
+    }
+  }
+  // кувшинки на спокойных плёсах
+  for (let gs = 230; gs < 330; gs += 17 + rand() * 9) {
+    const cx = riverX(gs)
+    for (let k = 0; k < 3; k++) {
+      const a = rand() * 6.28
+      const d = rand() * riverW(gs) * 0.3
+      const pad = mesh(new THREE.CircleGeometry(0.34, 9).rotateX(-Math.PI / 2), 0x3fbf5a, cx + Math.cos(a) * d, terrain(cx, -gs) + 0.13, -gs + Math.sin(a) * 1.4, group, { plain: true })
+      pad.castShadow = false
+      if (k === 0) {
+        const fl = mesh(new THREE.OctahedronGeometry(0.11, 0), 0xff9ad0, cx + Math.cos(a) * d, terrain(cx, -gs) + 0.22, -gs + Math.sin(a) * 1.4, group, { plain: true, emissive: 0x7a2a5a, ei: 0.4 })
+        fl.castShadow = false
+      }
+    }
+  }
 }

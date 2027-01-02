@@ -156,14 +156,16 @@ function DialogView({ store, cutscene, touch, pad, L, onAdvance }: { store: Stor
           {dialog.shown}
           <span className="invisible">{dialog.full.slice(dialog.shown.length)}</span>
         </p>
-        <div className="mt-1 flex items-center justify-between text-sm text-white/60">
-          <span>
-            {dialog.page} / {dialog.pages}
-          </span>
-          <span className={`text-[#ffd93b] ${dialog.done ? 'anim-blink' : 'opacity-40'}`}>
-            {touch ? 'коснись' : pad ? `${L.a} / ${L.x}` : 'E / Пробел'} ▼
-          </span>
-        </div>
+        {!dialog.auto && (
+          <div className="mt-1 flex items-center justify-between text-sm text-white/60">
+            <span>
+              {dialog.page} / {dialog.pages}
+            </span>
+            <span className={`text-[#ffd93b] ${dialog.done ? 'anim-blink' : 'opacity-40'}`}>
+              {touch ? 'коснись' : pad ? `${L.a} / ${L.x}` : 'E / Пробел'} ▼
+            </span>
+          </div>
+        )}
       </div>
     </div>
   )

@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { lerp, noiseTexture, smooth } from './materials'
-import { CORR_END, GLADE_S0, GLADE_Y, S_BEG, trailBounds, trailDistClamped, trailProject, type Proj } from './trailPath'
+import { CORR_END, GLADE_S0, GLADE_Y, PLATEAU_END, S_BEG, trailBounds, trailDistClamped, trailProject, type Proj } from './trailPath'
 
 // =====================================================================
 //  Рельеф «Тропы Филина».
@@ -80,7 +80,7 @@ export function terrainFrom(x: number, z: number, s: number, d: number): number 
     // кромка плато: у оси тропы — ровно s = 190 (площадка с грибом рядом), дальше отступает волнами
     const edge = GLADE_S0 + 17 * smooth(10, 34, ax) + 5 * fbm(x * 0.09 + 9, 3) * smooth(10, 17, ax)
     const dxp = Math.max(ax - 30, 0)
-    const dzp = Math.max(edge - gs, gs - 298, 0)
+    const dzp = Math.max(edge - gs, gs - PLATEAU_END, 0)
     const dist = Math.hypot(dxp, dzp)
     const front = gs < edge ? dzp / (dxp + dzp + 1e-4) : 0
     const lenF = lerp(4.4, 26, smooth(8, 17, ax))

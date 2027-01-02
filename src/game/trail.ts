@@ -5,8 +5,8 @@ import { buildComputer, buildRouter, dataTexture, MushroomSprings, spawnMushroom
 import { buildGiantVirus, type ArenaBounds } from './virus'
 import { OccluderFader } from './camFade'
 import { buildGladeDecor } from './trailDecor'
-import { buildButterflies, buildIslets, buildPollen, buildRockBody, buildWaterfall, type ScenCtx } from './trailScenery'
-import { CORR_END, GLADE_S0, GLADE_S1, GLADE_Y, S_MIN, TRAIL_END, trailAt, trailBounds, trailHeading, trailPose, trailProject, type Proj } from './trailPath'
+import { buildButterflies, buildIslets, buildPollen, buildRockBody, buildRiver, type ScenCtx } from './trailScenery'
+import { CLIFF_WALL_S, CORR_END, GLADE_S0, GLADE_S1, GLADE_Y, S_MIN, TRAIL_END, trailAt, trailBounds, trailHeading, trailPose, trailProject, type Proj } from './trailPath'
 import { TRAIL_DEATH_Y, TRAIL_WATER_Y, buildClouds, buildMountains, buildTerrainMesh, trailTerrain } from './trailTerrain'
 import { plantTrail, type Blocker } from './trailForest'
 
@@ -74,6 +74,8 @@ export interface TrailApi {
   setThreat: (k: number) => void
   /** после дома камера разворачивается: герой бежит обратно по опушке */
   setCamFlip: (on: boolean) => void
+  /** невидимая стена у края обрыва (после того как торт взят) */
+  setCliffWall: (on: boolean) => void
 }
 
 // ---------------------------------------------------------------- дом Филина (два этажа)
@@ -292,6 +294,8 @@ export function buildTrail(): World {
   const W = trailAt
   const th = trailHeading
   let camFlip = false
+  /** невидимая стена у края обрыва: после того как торт взят, с лужайки нельзя спрыгнуть вниз */
+  let cliffWall = false
   // дом и деревья на опушке становятся прозрачными, когда оказываются между камерой и героем
   const fader = new OccluderFader()
   /** круглые зоны, где лес не растёт (платформы, остров, уступ) */
@@ -662,8 +666,8 @@ export function buildTrail(): World {
     buildButterflies(scen, fly)
   }
   plantTrail(group, updaters, rand, trailBounds(), blockers, startPad)
-  // ручей на лужайке падает с обрыва горы прямо напротив площадки с грибом
-  buildWaterfall(scen, 7.6, -205, -183.4, 3.0)
+  // река берёт начало на самом краю карты, тянется по всей лужайке мимо домика и падает с обрыва горы водопадом
+  buildRiver(scen)
 
   // ---------------- обновление ----------------
   const update = (t: number, dt: number, focus: THREE.Vector3) => {
@@ -679,7 +683,8 @@ export function buildTrail(): World {
     let nl = lat
     if (lat > b) nl = b
     else if (lat < -b) nl = -b
-    if (s < S_MIN) ns = S_MIN
+    const sMin = cliffWall ? CLIFF_WALL_S : S_MIN
+    if (s < sMin) ns = sMin
     else if (s > TRAIL_END) ns = TRAIL_END
     if (ns === s && nl === lat) return
     const o = trailPose(ns)
@@ -699,7 +704,7 @@ export function buildTrail(): World {
       }
     }
     if (ns !== s) {
-      const sg = s < S_MIN ? -1 : 1
+      const sg = s < sMin ? -1 : 1
       const vf = (v.x * fx + v.z * fz) * sg
       if (vf > 0) {
         v.x -= fx * sg * vf
@@ -794,6 +799,9 @@ export function buildTrail(): World {
     virusHomes: homes,
     setCamFlip: (on) => {
       camFlip = on
+    },
+    setCliffWall: (on) => {
+      cliffWall = on
     },
     setThreat: (k) => {
       skyUniforms.top.value.copy(topCol).lerp(threatCol, k)

@@ -8,8 +8,10 @@ import { PixelFx, raccoonCloud } from './pixelFx'
 import { VIRUS, VirusMob } from './virus'
 import { optimizeWorld } from './optimize'
 import { Q, applyTier, qualityIsAuto, refineTier } from './quality'
-import { COMPUTER_TOAST, INTRO_LINES, NPCS, OWL_STUB, VILLAGE_EMPTY, owlLines, TRAIL_CAKE_FOUND, TRAIL_CAKE_TAKEN, TRAIL_INTRO, TRAIL_MINIS, TRAIL_QUAKE, TRAIL_QUAKE2, TRAIL_SKY, type Line, type NpcDef, type OwlTag } from './dialogs'
+import { ABD_AFTER, ABD_HOME, ABD_SHOUTS, COMPUTER_TOAST, INTRO_LINES, NPCS, OWL_AGAIN, OWL_TRUTH, owlLines, TRAIL_CAKE_FOUND, TRAIL_CAKE_TAKEN, TRAIL_INTRO, TRAIL_MINIS, TRAIL_QUAKE, TRAIL_QUAKE2, TRAIL_SKY, type Line, type NpcDef, type OwlTag } from './dialogs'
 import { Particles } from './particles'
+import { PORTAL_TILT, PORTAL_Y, buildCakeProp, buildPortalFx, type PortalFx } from './abduction'
+import { rad } from './fairLayout'
 import { GameAudio, MUSIC_BASE } from './audio'
 import { clamp, lerp, lerpAngle, makeTextSprite } from './materials'
 import { Haptics, PadInput, type InputMode, type PadStyle } from './input'
@@ -26,6 +28,8 @@ export interface DialogState {
   page: number
   pages: number
   me: boolean
+  /** короткий выкрик в катсцене: сам исчезает, листать не нужно */
+  auto?: boolean
 }
 
 export interface ProgressState {
@@ -110,7 +114,7 @@ export interface ObjectiveState {
 
 /** Сценка уровня «Тропа Филина» (землетрясение, дом, вирусы) */
 interface Seq {
-  id: 'quake' | 'house'
+  id: 'quake' | 'house' | 'abduct'
   t: number
   /** физика героя работает (он стоит на земле); иначе им рулит сценарий */
   phys: boolean
@@ -186,6 +190,8 @@ interface NpcRuntime {
   walkCyc: number
   speed: number
   moveYaw: number
+  /** унесён порталом в катсцене: жизнью управляет режиссёр сцены */
+  abd?: boolean
 }
 
 interface DialogRun {
@@ -222,6 +228,108 @@ function bubbleTexts(mode: InputMode, style: PadStyle) {
   return ['Прыгай, Лугаком!', `Жми ${jumpName(mode, style)} — и вверх!`, 'Держи дольше — выше!']
 }
 
+// ---------------------------------------------------------------- катсцена «Похищение»
+/** тайминги сцены, с (время сцены, а не реальное: оно стоит на диалогах и замедляется в прыжке) */
+const AB = {
+  TH: PORTAL_TILT,
+  walk0: 0.5,
+  walk1: 5.4,
+  dlg1: 5.6,
+  close0: 5.95,
+  dark0: 6.6,
+  alarm: 8.5,
+  drop: 8.85,
+  open0: 9.0,
+  open1: 13.0,
+  virus0: 11.4,
+  virus1: 15.2,
+  wide0: 13.3,
+  suck0: 13.4,
+  lift0: 14.0,
+  run0: 14.4,
+  klik: 15.15,
+  jump0: 15.25,
+  jump1: 16.1,
+  blow1: 17.7,
+  prop0: 18.3,
+  low1: 19.6,
+  vanish: 20.6,
+  collapse: 23.8,
+  stand0: 23.6,
+  stand1: 25.0,
+  flash: 25.2,
+  final0: 26.0,
+  final1: 33.0,
+  strikes: [8.9, 9.7, 10.5, 11.2, 12.3, 13.0, 14.5, 15.6, 17.0, 18.6, 20.2, 22.1, 23.4],
+}
+const STORM = {
+  top: new THREE.Color(0x1d0a44),
+  mid: new THREE.Color(0x6a2c9c),
+  bot: new THREE.Color(0xc06ad8),
+  flash: new THREE.Color(0xe8d8ff),
+  hemi: new THREE.Color(0x9a7cd0),
+  fog: new THREE.Color(0x3a2060),
+}
+/** торт в руках: над головой (радость) и у груди (разговор) — в локальных координатах героя */
+const CAKE_UP = new THREE.Vector3(0, 2.5, 0.05)
+const CAKE_HOLD = new THREE.Vector3(0, 0.8, 0.66)
+const sm01 = (a: number, b: number, x: number) => {
+  const u = clamp((x - a) / (b - a), 0, 1)
+  return u * u * (3 - 2 * u)
+}
+
+interface AbdNpc {
+  n: NpcRuntime
+  /** место в кольце вокруг сцены */
+  ox: number
+  oz: number
+  base: number
+  /** когда начинает подниматься; подъём: y = a1·τ + a2·τ² */
+  t0: number
+  a1: number
+  a2: number
+  spin: number
+  ph: number
+  gone: boolean
+  orig: { x: number; y: number; z: number }
+}
+interface AbdCam {
+  pos: THREE.Vector3
+  look: THREE.Vector3
+  fov: number
+  roll: number
+}
+interface Abd {
+  t: number
+  rt: number
+  ts: number
+  fx: PortalFx
+  cake: THREE.Group
+  npcs: AbdNpc[]
+  klik: AbdNpc | null
+  cues: Set<string>
+  dark: number
+  cakeMode: 'hand' | 'fall' | 'splat'
+  cakeVy: number
+  tilt: number
+  reach: number
+  shake: number
+  flashA: number
+  lastStrike: number
+  vanishSfx: number
+  snap: boolean
+  shot: number
+  cam: AbdCam
+  want: AbdCam & { soft: number }
+  saved: { fog: THREE.Color; hemi: THREE.Color; sky: { top: THREE.Color; mid: THREE.Color; bot: THREE.Color } }
+  L: THREE.Vector3
+  Q: THREE.Vector3
+  J: THREE.Vector3
+  R: THREE.Vector3
+  done: boolean
+  rtFinal: number
+}
+
 export class Game {
   private container: HTMLElement
   private cb: GameCallbacks
@@ -236,6 +344,7 @@ export class Game {
   private rig: RaccoonRig
   private particles = new Particles(900)
   private sun: THREE.DirectionalLight
+  private hemi!: THREE.HemisphereLight
   audio = new GameAudio()
   private last = performance.now()
   private time = 0
@@ -243,6 +352,12 @@ export class Game {
   private lockedCrateAt = -99
   private raf = 0
   private disposed = false
+  // катсцена «Похищение»
+  private abd: Abd | null = null
+  private portalFx: PortalFx | null = null
+  private flashQuad: THREE.Mesh | null = null
+  private fovOverride: number | null = null
+  private shoutUntil = 0
 
   // состояние
   mode: 'title' | 'play' = 'title'
@@ -400,7 +515,8 @@ export class Game {
     this.camera = new THREE.PerspectiveCamera(58, container.clientWidth / container.clientHeight, 0.25, 760)
 
     // свет
-    this.scene.add(new THREE.HemisphereLight(0xc9e6ff, 0x7bbf7a, 1.45))
+    this.hemi = new THREE.HemisphereLight(0xc9e6ff, 0x7bbf7a, 1.45)
+    this.scene.add(this.hemi, this.camera)
     this.sun = new THREE.DirectionalLight(0xfff0d0, 2.4)
     this.sun.castShadow = true
     this.sun.shadow.mapSize.set(Q.shadowSize, Q.shadowSize)
@@ -426,6 +542,8 @@ export class Game {
 
     this.rig = createRaccoon()
     this.rig.root.scale.setScalar(0.85)
+    // наклон героя (падение назад в катсцене) — вокруг его собственной оси X, а не мировой
+    this.rig.root.rotation.order = 'YXZ'
     this.scene.add(this.rig.root)
 
     this.applyLevel(this.level)
@@ -495,7 +613,7 @@ export class Game {
     this.scene.fog = new THREE.Fog(f.color, f.near, f.far)
     this.world.onEnter()
     // после тропы Филина на площади нет ни палаток, ни зверей
-    this.world.setEmpty?.(id === 'fair' && this.save.cake)
+    this.world.setEmpty?.(id === 'fair' && this.save.abducted)
     this.syncQuest()
   }
 
@@ -572,7 +690,9 @@ export class Game {
     this.beginPlay(true)
     // у точки появления поворачиваем енота лицом вперёд, посреди уровня — не трогаем
     this.introTurn = Math.hypot(this.pos.x - sp.x, this.pos.z - sp.z) < 2 ? 1.1 : 0
-    if (this.level === 'fair') {
+    if (this.level === 'fair' && this.save.cake && !this.save.abducted) {
+      this.startAbduction()
+    } else if (this.level === 'fair') {
       this.cb.onLevelTitle(this.world.name, 'Площадь праздника')
       this.cb.onToast(this.fairHint(), 5200)
     } else {
@@ -657,6 +777,7 @@ export class Game {
     }
     this.dialog = null
     this.cb.onDialog(null)
+    if (this.abd) this.finishAbduction(true, true)
     this.abortDead()
     if (this.level === 'trail') {
       // сюжетный уровень не «замораживаем»: вернёмся на ярмарку, к компьютеру
@@ -1229,6 +1350,7 @@ export class Game {
     else this.camera.setViewOffset(w, h, -sx * w, sy * h, w, h)
   }
   private requestLock() {
+    if (this.mode !== 'play') return
     const el = this.renderer.domElement
     if (!el.requestPointerLock || document.pointerLockElement === el) return
     try {
@@ -1414,7 +1536,7 @@ export class Game {
       packets: this.save.packets + this.pending,
       level: this.level,
       levelName: this.world.name,
-      empty: this.level === 'fair' && this.save.cake,
+      empty: this.level === 'fair' && this.save.abducted,
     })
   }
   private _bitsDirty = false
@@ -1431,8 +1553,11 @@ export class Game {
       const rig = n.rig
       const talkingToMe = this.dialog?.npc === n
 
-      // после тропы Филина на площади остался только сам Филин
-      if (this.level === 'fair' && this.save.cake && def.id !== 'owl-boss') {
+      // катсцена «Похищение»: жителями управляет режиссёр
+      if (n.abd) continue
+
+      // после похищения на площади остался только сам Филин
+      if (this.level === 'fair' && this.save.abducted && def.id !== 'owl-boss') {
         if (rig.root.visible) rig.root.visible = false
         n.plate.visible = false
         n.chat?.forEach((b) => (b.visible = false))
@@ -1470,7 +1595,7 @@ export class Game {
         n.bubbles.forEach((set) => set.forEach((b) => (b.visible = false)))
         continue
       }
-      if (Math.abs(this.pos.y - n.pos.y) < 3 && d < (def.range ?? 3.6) && d < nd && play && !this.teleporting && !this.cut) {
+      if (Math.abs(this.pos.y - n.pos.y) < 3 && d < (def.range ?? 3.6) && d < nd && play && !this.teleporting && !this.cut && !this.seq) {
         nearest = n
         nd = d
       }
@@ -1580,11 +1705,12 @@ export class Game {
     const line = d.lines[d.idx]
     const text = this.fmt(line.t)
     const npc = d.npc?.def
-    const me = !!line.me || !npc
+    const who = line.who
+    const me = !who && (!!line.me || !npc)
     this.cb.onDialog({
-      name: me ? 'Лугаком' : npc!.name,
-      species: me ? 'Енот' : npc!.species,
-      color: me ? '#7fb0ff' : npc!.color,
+      name: who ? who.name : me ? 'Лугаком' : npc!.name,
+      species: who ? who.species : me ? 'Енот' : npc!.species,
+      color: who ? who.color : me ? '#7fb0ff' : npc!.color,
       shown: text.slice(0, d.chars),
       full: text,
       done: d.chars >= text.length,
@@ -1598,9 +1724,9 @@ export class Game {
     let lines = n.def.lines
     let tag: OwlTag | undefined
     if (n.def.id === 'owl-boss') {
-      if (this.save.cake) {
-        lines = OWL_STUB
-        tag = 'stub'
+      if (this.save.abducted) {
+        lines = this.save.owlTold ? OWL_AGAIN : OWL_TRUTH
+        tag = this.save.owlTold ? 'again' : 'truth'
       } else {
         const o = owlLines(this.save.quest, this.save.keys)
         lines = o.lines
@@ -2171,7 +2297,7 @@ export class Game {
       }
       return
     }
-    q.sync(this.save.quest, this.save.keys, this.save.cake)
+    q.sync(this.save.quest, this.save.keys, this.save.abducted)
     this.emitQuest()
   }
 
@@ -2182,7 +2308,10 @@ export class Game {
     const n = keys.filter(Boolean).length
     let title: string
     let hint: string
-    if (this.save.cake) {
+    if (this.save.abducted && this.save.owlTold) {
+      title = 'Спасти друзей'
+      hint = 'Магавирус унёс всех жителей в небо. Филин ищет путь к ним — продолжение следует…'
+    } else if (this.save.abducted) {
       title = 'Поговори с Филином'
       hint = 'Куда все пропали? Его домик на холме, на севере — иди к маркеру'
     } else if (stage === 0) {
@@ -2198,7 +2327,7 @@ export class Game {
       title = 'Путь открыт!'
       hint = 'Вернись к компьютеру у входа — он перенесёт тебя к дому Филина'
     }
-    const key = `${stage}|${m}|${this.save.cake ? 1 : 0}`
+    const key = `${stage}|${m}|${this.save.abducted ? 1 : 0}|${this.save.owlTold ? 1 : 0}`
     if (key === this.lastQuestKey) return
     this.lastQuestKey = key
     this.cb.onQuest?.({ stage, keys, title, hint })
@@ -2228,9 +2357,16 @@ export class Game {
       writeSave(this.save)
       this.syncQuest()
       this.cb.onToast('Квест: найди три ключа на ярмарке! 🗝️', 4200)
-    } else if (tag === 'stub') {
+    } else if (tag === 'truth') {
+      this.save.owlTold = true
+      writeSave(this.save)
+      this.syncQuest()
       this.audio.star()
-      this.cb.onLevelTitle('Продолжение следует…', 'Спасибо, что играешь в Лугаком!')
+      this.haptics.checkpoint()
+      this.cb.onToast('Магавирус похитил всех жителей! Нужно их спасти 💜', 5200)
+      this.after(1.2, () => this.cb.onLevelTitle('Спасти друзей', 'Продолжение следует…'))
+    } else if (tag === 'again') {
+      this.audio.star()
     } else if (tag === 'finish') {
       this.save.quest = 2
       writeSave(this.save)
@@ -2248,13 +2384,13 @@ export class Game {
     let target: THREE.Vector3 | null = null
     let label = ''
     const q = this.world.quest
-    if (this.mode === 'play' && !this.cut && !this.teleporting && this.level === 'fair' && q) {
+    if (this.mode === 'play' && !this.cut && !this.seq && !this.teleporting && this.level === 'fair' && q) {
       const st = this.save.quest
-      if (this.save.cake || st === 0 || (st === 1 && this.save.keys === 7)) {
+      if ((this.save.abducted && !this.save.owlTold) || (!this.save.abducted && (st === 0 || (st === 1 && this.save.keys === 7)))) {
         target = q.owlPos.clone()
         target.y += 4.4
         label = 'Филин Бубо'
-      } else if (st >= 2) {
+      } else if (st >= 2 && !this.save.abducted) {
         target = this.world.computerPos.clone()
         target.y += 3.6
         label = 'Компьютер'
@@ -2313,7 +2449,7 @@ export class Game {
   /** подсказка «что делать дальше» на ярмарке */
   private fairHint() {
     const st = this.save.quest
-    if (this.save.cake) return 'На площади пусто… Куда все делись? Поговори с Филином — его домик на холме, на севере.'
+    if (this.save.abducted) return this.save.owlTold ? 'Магавирус унёс всех в небо. Нужно их спасти — продолжение следует…' : 'На площади пусто… Куда все делись? Поговори с Филином — его домик на холме, на севере.'
     if (st === 0) return 'Ярмарка ещё не началась. Собирай пакеты данных, а загляни к Филину — его домик на холме на севере!'
     if (st === 1) return this.save.keys === 7 ? 'Все ключи собраны — неси их Филину!' : 'Найди три ключа для Филина — они спрятаны где-то на ярмарке.'
     return 'Компьютер у входа включён — он перенесёт тебя к дому Филина.'
@@ -2321,7 +2457,7 @@ export class Game {
 
   /** компьютер на ярмарке: после квеста — дорога дальше, до квеста — закрыт */
   private useFairComputer() {
-    if (this.save.cake) {
+    if (this.save.abducted) {
       const cp = this.world.computerPos
       this.audio.gasp()
       this.particles.burst(cp.x, cp.y + 1.6, cp.z, 14, 3, [0x59e0ff, 0xffffff], 0.16, 0.8, 3, -3)
@@ -2378,7 +2514,7 @@ export class Game {
     )
   }
 
-  /** компьютер на вершине → обратно в деревню (дальше — следующий уровень) */
+  /** компьютер на вершине → обратно в деревню: там нас ждёт катсцена «Похищение» */
   private arriveAtVillage() {
     if (!this.teleporting) return
     this.teleporting = null
@@ -2386,22 +2522,7 @@ export class Game {
     this.save.cake = true
     writeSave(this.save)
     this.switchLevel('fair')
-    this.arriveAt = this.time
-    this.digitize = 1
-    this.introTurn = 0.8
-    this.audio.star()
-    this.cb.onFade(0, 900)
-    this.cb.onLevelTitle(this.world.name, 'Площадь опустела…')
-    for (let i = 0; i < 40; i++) {
-      const a = Math.random() * Math.PI * 2
-      this.particles.emit(this.pos.x, this.pos.y + 0.2, this.pos.z, Math.cos(a) * 3, 2 + Math.random() * 4, Math.sin(a) * 3, 1, 0.16, i % 2 ? 0x59e0ff : 0xffffff, -2)
-    }
-    // Лугаком замечает, что все исчезли
-    this.after(2.4, () =>
-      this.say(VILLAGE_EMPTY, () => {
-        this.cb.onToast('Задание: поговори с Филином — его домик на холме, на севере 🦉', 6000)
-      }),
-    )
+    this.startAbduction()
   }
 
   private arriveAtFair() {
@@ -2537,6 +2658,10 @@ export class Game {
   private updateSeq(dt: number) {
     const q = this.seq!
     q.t += dt
+    if (q.id === 'abduct') {
+      this.updateAbduct(dt)
+      return
+    }
     const A = this.cutAnim
     const w = q.walk
     let speed = 0
@@ -2672,6 +2797,7 @@ export class Game {
     T.endComputer.show(false, 0)
     T.setThreat(0)
     T.setCamFlip(false)
+    T.setCliffWall(false)
     T.house.setDoor(0)
     this.viruses = T.virusHomes.map((h) => {
       const v = new VirusMob(h, this.virusHooks)
@@ -2713,6 +2839,7 @@ export class Game {
       T.giant.show(false)
       T.setThreat(0)
       T.setCamFlip(false)
+      T.setCliffWall(false)
     }
     this.rig.root.visible = true
   }
@@ -2958,11 +3085,837 @@ export class Game {
     this.endSeq()
     // камера разворачивается: дальше герой бежит назад по опушке — к вирусам и компьютеру
     T.setCamFlip(true)
+    // торт взят: с края обрыва больше не спрыгнуть — невидимая стена
+    T.setCliffWall(true)
     this.camYaw = Math.PI
     this.camFocus.set(this.pos.x, this.pos.y + 1.2, this.pos.z)
     this.snapCam = true
     this.setObjective()
     this.cb.onToast('Появился компьютер! Победи 3 мини-вирусов и беги к нему 💻', 5200)
+  }
+
+  // ---------------------------------------------------------------- катсцена «Похищение»
+  // Деревня собралась на площади встречать Лугакома с тортом. Небо темнеет, над площадью раскрывается
+  // гигантский спиральный портал, из него выплывает магавирус, воронка поднимает жителей в небо.
+  // Лугаком бросается спасать Клика, но не успевает. Портал схлопывается, площадь пуста.
+  // Режиссёр — чистая функция времени abd.t (оно замирает во время диалогов и замедляется в слоу-мо).
+
+  private getPortalFx(): PortalFx {
+    if (!this.portalFx) {
+      this.portalFx = buildPortalFx()
+      this.scene.add(this.portalFx.group)
+      const q = new THREE.Mesh(
+        new THREE.PlaneGeometry(9, 5),
+        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, depthTest: false, depthWrite: false, fog: false }),
+      )
+      q.position.z = -0.6
+      q.renderOrder = 999
+      q.frustumCulled = false
+      q.visible = false
+      this.camera.add(q)
+      this.flashQuad = q
+    }
+    return this.portalFx
+  }
+
+  private startAbduction() {
+    const fx = this.getPortalFx()
+    const list = this.npcs.filter((n) => n.def.id !== 'owl-boss')
+    list.sort((a, b) => (a.def.id === 'klik' ? -1 : b.def.id === 'klik' ? 1 : 0))
+    const N = list.length
+    const npcs: AbdNpc[] = list.map((n, i) => {
+      // кольцо вокруг сцены; с южной стороны — проход для Лугакома
+      const ang = rad(210 + (i / Math.max(1, N - 1)) * 300)
+      const r = i === 0 ? 8.6 : i % 2 ? 11.2 : 8.6
+      const ox = Math.sin(ang) * r
+      const oz = -Math.cos(ang) * r
+      return {
+        n,
+        ox,
+        oz,
+        base: n.rig.root.scale.x,
+        t0: 0,
+        a1: 0.6 + Math.random() * 0.5,
+        a2: 8 + Math.random() * 3,
+        spin: i % 2 ? 1 : -1,
+        ph: Math.random() * 6.28,
+        gone: false,
+        orig: { x: n.pos.x, y: n.pos.y, z: n.pos.z },
+      }
+    })
+    // порядок вознесения: Клика — в нужный момент, остальные вперемешку друг за другом
+    const rest = npcs.filter((a) => a.n.def.id !== 'klik')
+    for (let i = rest.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      ;[rest[i], rest[j]] = [rest[j], rest[i]]
+    }
+    rest.forEach((a, j) => (a.t0 = AB.lift0 + j * 0.27))
+    const klik = npcs.find((a) => a.n.def.id === 'klik') ?? null
+    if (klik) {
+      klik.t0 = AB.klik
+      klik.a1 = 0.9
+      klik.a2 = 15.3
+    }
+    for (const a of npcs) {
+      const n = a.n
+      n.abd = true
+      n.plate.visible = false
+      n.chat?.forEach((b) => (b.visible = false))
+      n.bubbles.forEach((set) => set.forEach((b) => (b.visible = false)))
+      const g = this.world.terrain(a.ox, a.oz)
+      n.rig.root.visible = true
+      n.rig.root.rotation.order = 'YXZ'
+      n.rig.root.position.set(a.ox, g, a.oz)
+      n.yaw = Math.atan2(0 - a.ox, 16 - a.oz)
+      n.rig.root.rotation.set(0, n.yaw, 0)
+    }
+    const cake = buildCakeProp()
+    cake.scale.setScalar(0.42)
+    this.rig.root.add(cake)
+    const sky = (this.world.sky.material as THREE.ShaderMaterial).uniforms
+    const fogC = new THREE.Color(this.world.fog.color)
+    this.abd = {
+      t: 0,
+      rt: 0,
+      ts: 1,
+      fx,
+      cake,
+      npcs,
+      klik,
+      cues: new Set(),
+      dark: 0,
+      cakeMode: 'hand',
+      cakeVy: 0,
+      tilt: 0,
+      reach: 0,
+      shake: 0,
+      flashA: 0,
+      lastStrike: -1,
+      vanishSfx: 0,
+      rtFinal: 0,
+      snap: true,
+      shot: -1,
+      cam: { pos: new THREE.Vector3(), look: new THREE.Vector3(), fov: 55, roll: 0 },
+      want: { pos: new THREE.Vector3(), look: new THREE.Vector3(), fov: 55, roll: 0, soft: 12 },
+      saved: {
+        fog: fogC,
+        hemi: this.hemi.color.clone(),
+        sky: { top: sky.top.value.clone(), mid: sky.mid.value.clone(), bot: sky.bot.value.clone() },
+      },
+      L: new THREE.Vector3(0, 0, 26),
+      Q: new THREE.Vector3(),
+      J: new THREE.Vector3(),
+      R: new THREE.Vector3(),
+      done: false,
+    }
+    this.world.showPackets?.(false)
+    fx.group.visible = true
+    fx.setOpen(0)
+    fx.setPower(0)
+    fx.setVirus(0, 0)
+    fx.setShock(-1)
+    // точки траектории героя
+    const a = this.abd
+    const K = klik ? new THREE.Vector3(klik.ox, 0, klik.oz) : new THREE.Vector3(-4.3, 0, 7.4)
+    const S = new THREE.Vector3(0, 0, 13.5)
+    const dir = K.clone().sub(S).setY(0).normalize()
+    a.J.copy(K).addScaledVector(dir, -1.9)
+    a.Q.copy(K).addScaledVector(dir, -0.2)
+    a.R.copy(a.Q).add(new THREE.Vector3(a.Q.x, 0, a.Q.z).normalize().multiplyScalar(3.4))
+    this.beginSeq('abduct', false, 0, () => this.finishAbduction(true))
+    this.dialog = null
+    this.cb.onDialog(null)
+    this.pos.set(0, 0, 26)
+    this.facing = Math.PI
+    this.vel.set(0, 0, 0)
+    this.grounded = true
+    this.digitize = 0
+    this.arriveAt = -1
+    this.rig.root.visible = true
+    this.camEase = 0
+    this.cutAnim.cheering = true
+    this.audio.setMusicLevel(MUSIC_BASE)
+    this.cb.onFade(0, 1700)
+    this.cb.onCurtain?.(0, 0)
+    this.cb.onLevelTitle(this.world.name, 'Торжественное возвращение')
+  }
+
+  /** ось портала наклонена к площади: точка на оси на высоте y (мировая) */
+  private abdAxis(y: number, out: THREE.Vector3) {
+    return out.set(0, y, -y * Math.tan(AB.TH) * sm01(0, 8, y))
+  }
+
+  /** траектория унесённого жителя: подъём по наклонной воронке по спирали, τ — секунды с начала подъёма */
+  private abdNpcPath(a: AbdNpc, tau: number, out: THREE.Vector3) {
+    const y = a.a1 * tau + a.a2 * tau * tau
+    const ang = a.spin * (0.5 * tau + 0.55 * tau * tau)
+    const sh = lerp(1, 0.16, sm01(0.2, 2.2, tau))
+    const c = Math.cos(ang)
+    const s = Math.sin(ang)
+    const ox = (a.ox * c - a.oz * s) * sh
+    const oz = (a.ox * s + a.oz * c) * sh
+    this.abdAxis(y, out)
+    out.x += ox
+    out.z += oz
+    out.y = y + this.world.terrain(a.ox, a.oz)
+    return out
+  }
+
+  private abdUpdateNpcs(t: number, rt: number) {
+    const a = this.abd!
+    const L = a.L
+    const tmp = new THREE.Vector3()
+    const alarm = t > AB.alarm
+    const look = t > AB.dark0
+    a.npcs.forEach((p) => {
+      if (p.gone) return
+      const rig = p.n.rig
+      const tau = t - p.t0
+      const ph = p.ph
+      if (tau < 0) {
+        // стоят в кольце: радуются Лугакому, потом замирают, боятся и показывают на небо
+        const g = this.world.terrain(p.ox, p.oz)
+        let hop = 0
+        if (!look) hop = Math.abs(Math.sin(rt * 5.5 + ph)) * 0.32
+        else if (alarm) hop = Math.abs(Math.sin(rt * 13 + ph)) * 0.06
+        rig.root.position.set(p.ox + (alarm ? Math.sin(rt * 30 + ph) * 0.04 : 0), g + hop, p.oz)
+        const wantYaw = look ? Math.atan2(-p.ox, 16 - p.oz) : Math.atan2(L.x - p.ox, L.z - p.oz)
+        p.n.yaw = lerpAngle(p.n.yaw, wantYaw, 0.1)
+        rig.root.rotation.set(0, p.n.yaw, 0)
+        const cheer = !look
+        rig.armL.rotation.z = lerp(rig.armL.rotation.z, cheer ? 2.5 + Math.sin(rt * 11 + ph) * 0.3 : alarm ? 1.7 + Math.sin(rt * 16 + ph) * 0.15 : 0.3, 0.2)
+        rig.armR.rotation.z = lerp(rig.armR.rotation.z, cheer ? -(2.5 + Math.sin(rt * 11 + ph + 1) * 0.3) : alarm ? -(1.7 + Math.sin(rt * 16 + ph) * 0.15) : -0.3, 0.2)
+        rig.head.rotation.x = lerp(rig.head.rotation.x, look ? -0.55 : -0.1, 0.12)
+        rig.head.rotation.y = lerp(rig.head.rotation.y, 0, 0.1)
+        if (rig.tail) rig.tail.rotation.z = Math.sin(rt * 9 + ph) * 0.3
+        return
+      }
+      this.abdNpcPath(p, tau, tmp)
+      const h = tmp.y
+      // отрывается от земли
+      const lift = sm01(0, 0.35, tau)
+      rig.root.position.set(tmp.x, tmp.y, tmp.z)
+      // болтанка: крутится вокруг оси и кувыркается, машет руками и ногами
+      const spinY = p.n.yaw + p.spin * tau * (2.2 + tau * 2.6)
+      rig.root.rotation.set(Math.sin(tau * 3 + ph) * 0.55 * lift, spinY, Math.cos(tau * 2.4 + ph) * 0.5 * lift)
+      rig.armL.rotation.z = 2.4 + Math.sin(tau * 15 + ph) * 0.5
+      rig.armR.rotation.z = -(2.4 + Math.sin(tau * 15 + ph + 1.7) * 0.5)
+      rig.armL.rotation.x = Math.sin(tau * 11 + ph) * 0.6
+      rig.armR.rotation.x = Math.cos(tau * 12 + ph) * 0.6
+      if (rig.legs.length === 2) {
+        rig.legs[0].rotation.x = Math.sin(tau * 16 + ph) * 0.9
+        rig.legs[1].rotation.x = -Math.sin(tau * 16 + ph) * 0.9
+      }
+      rig.head.rotation.x = -0.35
+      if (rig.tail) rig.tail.rotation.z = Math.sin(tau * 9 + ph) * 0.6
+      // уменьшается у самого портала и пропадает во вспышке
+      const far = PORTAL_Y * Math.cos(AB.TH)
+      const sc = 1 - sm01(far * 0.55, far * 0.92, h)
+      rig.root.scale.setScalar(Math.max(0.0001, p.base * Math.max(0.0001, sc)))
+      if (h > far * 0.92 || tau > 6) {
+        p.gone = true
+        rig.root.visible = false
+        const w = tmp.clone()
+        this.particles.burst(w.x, w.y, w.z, 14, 6, [0xffffff, 0xd8b8ff, 0x9af4ff], 0.5, 1.2, 4, 0)
+        if (rt - a.vanishSfx > 0.35) {
+          a.vanishSfx = rt
+          this.audio.pixels(true)
+        }
+      }
+    })
+  }
+
+  /** герой: весь его путь как функция времени */
+  private abdHero(t: number, dt: number) {
+    const a = this.abd!
+    const A = this.cutAnim
+    const P = this.pos
+    const K = a.klik ? new THREE.Vector3(a.klik.ox, 0, a.klik.oz) : new THREE.Vector3(-4.3, 0, 7.4)
+    A.cheering = false
+    A.alarmed = false
+    A.lookUp = 0
+    A.look = 0
+    A.speed = 0
+    A.grounded = true
+    A.vy = 0
+    a.reach = 0
+    let tilt = 0
+    let y = 0
+    let face = this.facing
+    let x = 0
+    let z = 13.5
+    if (t < AB.walk0) {
+      z = 26
+      face = Math.PI
+      A.cheering = !this.dialog
+    } else if (t < AB.walk1) {
+      const u = (t - AB.walk0) / (AB.walk1 - AB.walk0)
+      z = lerp(26, 13.5, u)
+      face = Math.PI
+      A.cheering = true
+    } else if (t < AB.run0) {
+      face = Math.PI
+      A.cheering = t < AB.dlg1 + 0.3 && !this.dialog && t < AB.dark0 - 0.4
+      if (t > AB.dark0 + 0.6) A.lookUp = -0.55 * sm01(AB.dark0 + 0.6, AB.dark0 + 1.5, t)
+      if (t > AB.alarm && t < AB.alarm + 1.6) A.alarmed = true
+      if (t > AB.virus0) A.alarmed = true
+    } else if (t < AB.jump0) {
+      // бег к Клику
+      const u = clamp((t - AB.run0) / (AB.jump0 - AB.run0), 0, 1)
+      const e = u * (2 - u) * 0.85 + u * 0.15
+      x = lerp(0, a.J.x, e)
+      z = lerp(13.5, a.J.z, e)
+      face = Math.atan2(K.x - x, K.z - z)
+      A.speed = 1
+      A.lookUp = -0.25
+    } else if (t < AB.jump1) {
+      // прыжок: рука тянется к Клику
+      const u = (t - AB.jump0) / (AB.jump1 - AB.jump0)
+      const d = 1.9 - 1.75 * Math.sqrt(u)
+      const dir = K.clone().sub(a.J).setY(0).normalize()
+      x = K.x - dir.x * d
+      z = K.z - dir.z * d
+      y = 1.6 * (1 - (2 * u - 1) * (2 * u - 1))
+      face = Math.atan2(K.x - x, K.z - z)
+      A.grounded = false
+      A.vy = u < 0.5 ? 5 : -4
+      a.reach = 1
+      A.lookUp = -0.4
+    } else if (t < AB.blow1) {
+      // приземлился и тут же отброшен ветром назад
+      const u = (t - AB.jump1) / (AB.blow1 - AB.jump1)
+      const e = 1 - (1 - u) * (1 - u)
+      x = lerp(a.Q.x, a.R.x, e)
+      z = lerp(a.Q.z, a.R.z, e)
+      y = Math.sin(clamp(u * 1.4, 0, 1) * Math.PI) * 0.9
+      face = Math.atan2(-x, -z)
+      A.grounded = y < 0.02
+      A.vy = -2
+      tilt = -1.35 * sm01(0.05, 0.85, u)
+      a.reach = 0.7 * (1 - u)
+      A.alarmed = true
+    } else if (t < AB.stand0) {
+      x = a.R.x
+      z = a.R.z
+      face = Math.atan2(-x, -z)
+      const up = sm01(AB.prop0, AB.prop0 + 1.4, t)
+      tilt = lerp(-1.35, -0.42, up)
+      a.reach = up
+      A.lookUp = -0.5 * up
+      A.alarmed = up < 0.5
+    } else if (t < AB.final0) {
+      x = a.R.x
+      z = a.R.z
+      face = Math.atan2(-x, -z)
+      const u = sm01(AB.stand0, AB.stand1, t)
+      tilt = lerp(-0.42, 0, u)
+      a.reach = 1 - u
+      A.lookUp = -0.55
+    } else {
+      x = a.R.x
+      z = a.R.z
+      A.lookUp = -0.6
+      // смотрит вверх, на отдаляющуюся камеру
+      const c = this.camera.position
+      face = Math.atan2(c.x - x, c.z - z)
+    }
+    P.set(x, y + this.world.terrain(x, z), z)
+    this.facing = lerpAngle(this.facing, face, 1 - Math.exp(-(t > AB.jump0 ? 22 : 8) * dt))
+    a.tilt = tilt
+    a.L.copy(P)
+  }
+
+  /** поза поверх обычной анимации: руки тянутся вверх, герой падает на спину, торт над головой */
+  private abdPose() {
+    const a = this.abd!
+    const r = this.rig
+    r.root.rotation.x = a.tilt
+    r.root.position.y += 0.46 * Math.abs(Math.sin(a.tilt))
+    if (a.reach > 0.01) {
+      const k = Math.min(1, a.reach) * 0.85
+      const w = Math.sin(this.time * 17) * 0.08
+      r.armL.rotation.x = lerp(r.armL.rotation.x, -2.75 + w, k)
+      r.armR.rotation.x = lerp(r.armR.rotation.x, -2.75 - w, k)
+      r.armL.rotation.z = lerp(r.armL.rotation.z, 0.22, k)
+      r.armR.rotation.z = lerp(r.armR.rotation.z, -0.22, k)
+    }
+    // торт: над головой, пока радуется; у груди, пока говорит
+    if (a.cakeMode === 'hand') {
+      const over = this.cutAnim.cheering
+      a.cake.position.lerp(over ? CAKE_UP : CAKE_HOLD, 0.2)
+      a.cake.rotation.y += 0.02
+    }
+  }
+
+  /** небо, свет и туман: k — «грозовость» 0..1, flash — вспышка */
+  private setStorm(k: number, flash: number) {
+    const a = this.abd
+    const sv = (this.world.sky.material as THREE.ShaderMaterial).uniforms
+    if (!a) return
+    sv.top.value.copy(a.saved.sky.top).lerp(STORM.top, k * 0.95).lerp(STORM.flash, clamp(flash * 0.35, 0, 0.7))
+    sv.mid.value.copy(a.saved.sky.mid).lerp(STORM.mid, k * 0.9).lerp(STORM.flash, clamp(flash * 0.4, 0, 0.7))
+    sv.bot.value.copy(a.saved.sky.bot).lerp(STORM.bot, k * 0.9).lerp(STORM.flash, clamp(flash * 0.4, 0, 0.7))
+    this.hemi.intensity = 1.45 * (1 - 0.74 * k) + flash * 1.1
+    this.hemi.color.copy(a.saved.hemi).lerp(STORM.hemi, k)
+    this.sun.intensity = 2.4 * (1 - 0.88 * k) + flash * 1.6
+    const f = this.scene.fog as THREE.Fog | null
+    if (f) {
+      f.color.copy(a.saved.fog).lerp(STORM.fog, k * 0.85)
+      const base = this.world.fog
+      f.near = base.near * (1 - 0.45 * k)
+      f.far = base.far * (1 - 0.35 * k)
+    }
+  }
+
+  private shout(line: Line, sec = 2.4) {
+    const who = line.who
+    this.cb.onDialog({
+      name: who ? who.name : 'Лугаком',
+      species: who ? who.species : 'Енот',
+      color: who ? who.color : '#7fb0ff',
+      shown: line.t,
+      full: line.t,
+      done: true,
+      page: 1,
+      pages: 1,
+      me: !who,
+      auto: true,
+    })
+    this.shoutUntil = this.time + sec
+    this.audio.blip(who ? 880 : 700)
+  }
+
+  private abdCue(id: string, at: number, fn: () => void) {
+    const a = this.abd!
+    if (a.t >= at && !a.cues.has(id)) {
+      a.cues.add(id)
+      fn()
+    }
+  }
+
+  private updateAbduct(dt: number) {
+    const a = this.abd
+    const q = this.seq
+    if (!a || !q || a.done) return
+    a.rt += dt
+    // время сцены: стоит на диалогах, замедляется в прыжке
+    const wantTs = 1 - 0.62 * sm01(AB.jump0 - 0.3, AB.jump0 - 0.05, a.t) * (1 - sm01(AB.jump1 + 0.1, AB.jump1 + 0.45, a.t))
+    a.ts = lerp(a.ts, wantTs, 1 - Math.exp(-14 * dt))
+    const blocked = !!this.dialog
+    if (!blocked) a.t += dt * a.ts
+    const t = a.t
+    const fx = a.fx
+
+    // короткие выкрики гаснут сами
+    if (this.shoutUntil > 0 && this.time > this.shoutUntil && !this.dialog) {
+      this.shoutUntil = 0
+      this.cb.onDialog(null)
+    }
+
+    // ---- реплики и звук по времени
+    this.abdCue('dlg1', AB.dlg1, () =>
+      this.say(ABD_HOME, () => {
+        this.audio.star()
+      }),
+    )
+    this.abdCue('rumble', AB.dark0, () => {
+      this.audio.rumble(9)
+      this.haptics.pound()
+      this.audio.setMusicLevel(MUSIC_BASE * 0.4)
+    })
+    this.abdCue('alarm', AB.alarm, () => {
+      this.audio.gasp()
+      this.haptics.bounce()
+      a.shake = Math.max(a.shake, 0.5)
+    })
+    this.abdCue('drop', AB.drop, () => this.abdDropCake())
+    this.abdCue('portalSfx', AB.open0, () => {
+      this.audio.charge()
+      this.audio.rumble(6)
+    })
+    this.abdCue('sh1', AB.open0 + 1.4, () => this.shout(ABD_SHOUTS.portal, 2.6))
+    this.abdCue('virusSfx', AB.virus0, () => {
+      this.audio.rumble(5)
+      this.audio.gasp()
+    })
+    this.abdCue('suckSfx', AB.suck0, () => {
+      this.audio.teleport()
+      this.haptics.pound()
+    })
+    this.abdCue('sh2', AB.lift0 + 0.05, () => this.shout(ABD_SHOUTS.traffic, 1.1))
+    this.abdCue('sh4', AB.run0, () => this.shout(ABD_SHOUTS.run, 0.95))
+    this.abdCue('sh3', AB.klik - 0.2, () => this.shout(ABD_SHOUTS.klik, 1.0))
+    this.abdCue('jumpSfx', AB.jump0, () => {
+      this.audio.jump(1)
+      this.shout(ABD_SHOUTS.jump, 1.9)
+    })
+    this.abdCue('blow', AB.jump1, () => {
+      this.audio.pound()
+      this.haptics.pound()
+      a.shake = 1
+      for (let i = 0; i < 16; i++) {
+        const an = Math.random() * 6.28
+        this.particles.emit(this.pos.x, 0.2, this.pos.z, Math.cos(an) * 3, 1 + Math.random() * 2, Math.sin(an) * 3, 0.8, 0.25, 0xf3ecd2, -3)
+      }
+    })
+    this.abdCue('fail', AB.blow1 + 0.6, () => this.shout(ABD_SHOUTS.fail, 2.6))
+    this.abdCue('collapseSfx', AB.collapse, () => {
+      this.audio.charge()
+      this.audio.rumble(4)
+    })
+    this.abdCue('flash', AB.flash, () => this.abdFlash())
+    this.abdCue('final', AB.final0, () => {
+      this.audio.setMusicLevel(MUSIC_BASE * 0.7)
+    })
+    this.abdCue('after', AB.final1, () =>
+      this.say(ABD_AFTER, () => {
+        this.curtain(1, 700)
+        this.after(0.85, () => this.finishAbduction(false))
+      }),
+    )
+
+    // молнии
+    for (const st of AB.strikes) if (t >= st && a.lastStrike < st) {
+      a.lastStrike = st
+      fx.strike()
+      this.audio.zap()
+      a.shake = Math.max(a.shake, 0.35)
+    }
+
+    // ---- небо и портал
+    const darkT = t < AB.flash ? sm01(AB.dark0, AB.dark0 + 5, t) * 0.92 : lerp(0.92, 0.1, sm01(AB.flash, AB.flash + 5, t))
+    a.dark = darkT
+    const open = sm01(AB.open0, AB.open1, t) * (1 - Math.pow(sm01(AB.collapse, AB.flash - 0.05, t), 2.2))
+    fx.setOpen(t >= AB.flash ? 0 : open)
+    const power = sm01(AB.suck0, AB.suck0 + 1.8, t) * (1 - sm01(AB.collapse - 0.4, AB.flash - 0.3, t))
+    fx.setPower(power)
+    const vk = sm01(AB.virus0, AB.virus1, t) * (1 - sm01(AB.collapse - 0.2, AB.flash - 0.3, t))
+    const vLook = 0.35 * sm01(AB.vanish, AB.vanish + 1.4, t) * (1 - sm01(AB.collapse - 0.2, AB.collapse + 0.4, t))
+    fx.setVirus(vk, Math.PI / 2 + vLook, 0)
+    fx.update(this.time, dt)
+    a.flashA = Math.max(0, a.flashA - dt * 1.4)
+    if (this.flashQuad) {
+      this.flashQuad.visible = a.flashA > 0.01
+      ;(this.flashQuad.material as THREE.MeshBasicMaterial).opacity = Math.min(1, a.flashA)
+    }
+    this.setStorm(a.dark, fx.flash)
+    if (t >= AB.flash) fx.setShock(clamp((t - AB.flash) / 1.7, 0, 1) >= 1 ? -1 : (t - AB.flash) / 1.7)
+    // ветер и пыль у земли, пока работает воронка
+    if (power > 0.15) {
+      for (let i = 0; i < 3; i++) {
+        const an = Math.random() * 6.28
+        const r = 3 + Math.random() * 22
+        this.particles.emit(Math.cos(an) * r, 0.3 + Math.random() * 0.6, Math.sin(an) * r, -Math.cos(an) * (5 + power * 7), 0.8 + Math.random() * 2, -Math.sin(an) * (5 + power * 7), 1.3, 0.16, Math.random() < 0.5 ? 0xd9cfe8 : 0xffe6f2, 1.5)
+      }
+    }
+    // после всего: тихо падает конфетти
+    if (t > AB.flash + 1 && Math.random() < 0.5) {
+      this.particles.emit((Math.random() - 0.5) * 40, 14 + Math.random() * 6, (Math.random() - 0.5) * 40, 0, -0.6, 0, 6, 0.13, [0xff9ad0, 0xffe14a, 0x59e0ff, 0xffffff][Math.floor(Math.random() * 4)], -0.05)
+    }
+    a.shake *= Math.exp(-2.2 * dt)
+
+    this.abdHero(t, dt)
+    this.abdCake(dt)
+    this.abdUpdateNpcs(t, a.rt)
+    // дым и пыль от падения торта и т.п. — обычные частицы; знак «!» над героем
+    const al = this.ensureAlarm()
+    if (t > AB.alarm && t < AB.alarm + 1.5) {
+      al.visible = true
+      const pop = clamp((t - AB.alarm) / 0.18, 0, 1)
+      al.position.set(this.pos.x, this.pos.y + 2.4 + Math.sin(a.rt * 12) * 0.05, this.pos.z)
+      const sc = 0.4 + 0.6 * pop + Math.sin(pop * Math.PI) * 0.35
+      al.scale.set(al.userData.bx * sc, al.userData.by * sc, 1)
+    } else al.visible = false
+  }
+
+  /** торт падает у Лугакома из лап и расплющивается */
+  private abdDropCake() {
+    const a = this.abd!
+    const c = a.cake
+    this.scene.attach(c)
+    a.cakeMode = 'fall'
+    a.cakeVy = 1.5
+    c.scale.setScalar(0.42)
+  }
+
+  private abdCake(dt: number) {
+    const a = this.abd!
+    const c = a.cake
+    if (a.cakeMode === 'fall') {
+      a.cakeVy -= 16 * dt
+      c.position.y += a.cakeVy * dt
+      c.rotation.x += dt * 2.5
+      c.rotation.z += dt * 1.5
+      const gy = this.world.terrain(c.position.x, c.position.z)
+      if (c.position.y <= gy + 0.2) {
+        c.position.y = gy + 0.08
+        c.rotation.set(0, c.rotation.y, 0)
+        c.scale.set(0.5, 0.15, 0.5)
+        a.cakeMode = 'splat'
+        this.audio.crate()
+        this.particles.burst(c.position.x, c.position.y + 0.3, c.position.z, 26, 4, [0xffc2dc, 0xffffff, 0xff8fc0, 0xfff2c4], 0.18, 0.9, 3, -6)
+      }
+    }
+  }
+
+  /** портал схлопнулся: белая вспышка, ударная волна — и площадь пуста */
+  private abdFlash() {
+    const a = this.abd!
+    a.flashA = 1.15
+    a.fx.flash = 2.4
+    a.shake = 1.6
+    this.audio.pop()
+    this.audio.hit()
+    this.audio.rumble(3)
+    this.haptics.pound()
+    // сама деревня тоже забрана: палатки и шарики исчезают, звери уже в небе
+    this.world.setEmpty?.(true)
+    this.save.abducted = true
+    writeSave(this.save)
+    for (let i = 0; i < 40; i++) {
+      const an = Math.random() * 6.28
+      this.particles.emit(0, 1 + Math.random() * 3, 0, Math.cos(an) * (8 + Math.random() * 16), 2 + Math.random() * 6, Math.sin(an) * (8 + Math.random() * 16), 1.8, 0.2, [0xffffff, 0xd8b8ff, 0xff9ad0][i % 3], -3)
+    }
+  }
+
+  // ---------- камера
+  private updateAbductCamera(dt: number) {
+    const a = this.abd!
+    const cam = this.camera
+    const t = a.t
+    const L = a.L
+    const w = a.want
+    const rt = a.rt
+    const ease = (u: number) => u * u * (3 - 2 * u)
+    const u01 = (t0: number, t1: number) => clamp((t - t0) / (t1 - t0), 0, 1)
+    const e = new THREE.Vector3()
+    const head = (dy = 1.5) => e.set(L.x, L.y + dy, L.z)
+    w.roll = 0
+    w.soft = 14
+    let shot = 0
+
+    if (t < AB.dlg1) {
+      // 1. кран: высоко слева, плавно опускаемся навстречу Лугакому
+      shot = 1
+      const u = ease(u01(0, AB.dlg1))
+      w.pos.set(lerp(-34, -9.5, u), lerp(26, 2.4, u), lerp(44, 24, u))
+      const hd = head(1.4)
+      w.look.set(lerp(0, hd.x, u), lerp(3, hd.y, u), lerp(6, hd.z, u))
+      w.fov = lerp(52, 46, u)
+    } else if (t < AB.close0) {
+      // 2. разговор: средний план из-за плеча Лугакома — вся деревня перед ним
+      shot = 2
+      const d = Math.sin(rt * 0.35) * 0.25
+      w.pos.set(L.x - 2.5 + d, L.y + 1.75, L.z + 3.7)
+      w.look.set(L.x + 0.3, L.y + 1.6, L.z - 5)
+      w.fov = 46
+      w.soft = 5
+    } else if (t < AB.open0) {
+      // 3. крупный план лица: он смотрит вверх, небо темнеет
+      shot = 3
+      const u = ease(u01(AB.close0, AB.open0))
+      w.pos.set(L.x + lerp(1.05, 0.6, u), L.y + 1.85, L.z + lerp(-2.7, -1.75, u))
+      w.look.set(L.x, L.y + 1.95, L.z)
+      w.fov = lerp(40, 33, u)
+      w.roll = Math.sin(rt * 0.5) * 0.01
+    } else if (t < AB.wide0) {
+      // 4. раскрытие портала: камера у земли, резкий наклон вверх, фов растёт
+      shot = 4
+      const u = u01(AB.open0, AB.wide0)
+      const tilt = ease(u01(AB.open0, AB.open0 + 2.0))
+      w.pos.set(L.x + 1.3, L.y + lerp(1.2, 2.3, u), L.z + lerp(4.6, 9.5, u))
+      const sky = this.abdAxis(lerp(34, 64, u), new THREE.Vector3())
+      w.look.set(lerp(L.x, sky.x, tilt), lerp(L.y + 2.2, sky.y, tilt), lerp(L.z - 4, sky.z, tilt))
+      w.fov = lerp(52, 78, ease(u))
+      w.roll = -0.07 * tilt
+    } else if (t < AB.run0 - 0.05) {
+      // 5. общий план от ворот: силуэты жителей и портал над ними
+      shot = 5
+      const u = u01(AB.wide0, AB.run0)
+      w.pos.set(lerp(-15, -9, u), 1.4 + u * 0.6, lerp(22, 19, u))
+      const sky = this.abdAxis(lerp(26, 36, u), new THREE.Vector3())
+      w.look.set(sky.x, sky.y, sky.z + 2)
+      w.fov = 74
+      w.roll = 0.04
+    } else if (t < AB.jump0 - 0.12) {
+      // 6. боковой «проезд» рядом с бегущим героем, камера с рук
+      shot = 6
+      const fwd = new THREE.Vector3(Math.sin(this.facing), 0, Math.cos(this.facing))
+      const side = new THREE.Vector3(-fwd.z, 0, fwd.x)
+      w.pos.set(L.x + side.x * 3.8 - fwd.x * 0.6, L.y + 0.85, L.z + side.z * 3.8 - fwd.z * 0.6)
+      w.look.set(L.x + fwd.x * 2.2, L.y + 1.2, L.z + fwd.z * 2.2)
+      w.fov = 56
+      w.roll = 0.09
+      w.soft = 22
+    } else if (t < AB.jump1 + 0.32) {
+      // 7. замедление: сбоку, рука Лугакома и лапа Клика почти соприкасаются
+      shot = 7
+      const u = u01(AB.jump0 - 0.12, AB.jump1 + 0.3)
+      const K = new THREE.Vector3()
+      if (a.klik) this.abdNpcPath(a.klik, Math.max(0, t - a.klik.t0), K)
+      const mx = (L.x + K.x) / 2
+      const my = (L.y + 1.2 + K.y + 0.6) / 2
+      const mz = (L.z + K.z) / 2
+      const dir = new THREE.Vector3(K.x - L.x, 0, K.z - L.z).normalize()
+      const sa = 1.5708 + u * 0.55
+      const side = new THREE.Vector3(Math.cos(sa) * dir.x - Math.sin(sa) * dir.z, 0, Math.sin(sa) * dir.x + Math.cos(sa) * dir.z)
+      const dist = lerp(7.4, 5.6, u)
+      w.pos.set(mx + side.x * dist, my - 0.3, mz + side.z * dist)
+      w.look.set(mx, my + 0.3, mz)
+      w.fov = lerp(50, 44, u)
+      w.roll = -0.05 - 0.04 * u
+      w.soft = 16
+    } else if (t < AB.low1) {
+      // 8. хлопок: хлёсткий поворот — герой лежит на земле, над ним воронка уносит всех
+      shot = 8
+      const u = u01(AB.jump1 + 0.3, AB.low1)
+      const whip = ease(u01(AB.jump1 + 0.3, AB.jump1 + 0.85))
+      w.pos.set(L.x + lerp(2.4, 3.0, u), 0.85 + u * 0.7, L.z + lerp(3.4, 4.2, u))
+      const sky = this.abdAxis(lerp(10, 26, u), new THREE.Vector3())
+      w.look.set(lerp(L.x, sky.x, whip), lerp(L.y + 1.0, sky.y, whip), lerp(L.z, sky.z, whip))
+      w.fov = 68
+      w.roll = 0.14 - 0.1 * u
+      w.soft = 20
+    } else if (t < AB.collapse - 0.1) {
+      // 9. он тянется к небу; последние друзья исчезают, магавирус смотрит вниз
+      shot = 9
+      const u = ease(u01(AB.low1, AB.collapse))
+      w.pos.set(L.x + lerp(2.0, 1.2, u), 0.7 + u * 1.5, L.z + lerp(3.4, 4.6, u))
+      const sky = this.abdAxis(lerp(30, 42, u), new THREE.Vector3())
+      w.look.set(lerp(L.x, sky.x, 0.55 + 0.45 * u), lerp(L.y + 1.5, sky.y, 0.6 + 0.4 * u), lerp(L.z, sky.z, 0.55 + 0.45 * u))
+      w.fov = lerp(62, 70, u)
+      w.roll = -0.03
+      w.soft = 8
+    } else if (t < AB.final0) {
+      // 10. схлопывание: дальний план от ворот, вспышка и ударная волна
+      shot = 10
+      const u = u01(AB.collapse - 0.1, AB.final0)
+      w.pos.set(lerp(-6, 5, u), lerp(3, 7, u), lerp(60, 52, u))
+      const sky = this.abdAxis(lerp(34, 22, u), new THREE.Vector3())
+      w.look.set(sky.x, sky.y, sky.z + 6)
+      w.fov = lerp(66, 58, u)
+      w.roll = 0
+    } else {
+      // 11. финал: камера поднимается и уходит в небо, а Лугаком смотрит ей вслед
+      shot = 11
+      const u = ease(u01(AB.final0, AB.final1))
+      const e2 = Math.pow(u, 1.25)
+      w.pos.set(L.x + lerp(1.2, 6, e2), L.y + lerp(1.3, 82, e2), L.z + lerp(2.3, 38, e2))
+      w.look.set(L.x, L.y + lerp(1.3, 0, e2), L.z)
+      w.fov = lerp(48, 38, e2)
+      w.roll = 0
+      // на диалоге камера дрейфует ещё выше
+      const drift = clamp((rt - a.rtFinal) * 0.5, 0, 6)
+      if (t >= AB.final1) {
+        w.pos.y += drift
+        w.pos.z += drift * 0.4
+      }
+      w.soft = 10
+    }
+
+    if (shot !== a.shot) {
+      // на границе «склеек» — жёсткий монтаж; только между кадрами 1→2 и 10→11 камера плавно перетекает
+      const soft = (a.shot === 1 && shot === 2) || (a.shot === 2 && shot === 3) || (a.shot === 10 && shot === 11)
+      if (!soft || a.shot < 0) a.snap = true
+      a.shot = shot
+      if (shot === 11) a.rtFinal = rt
+    }
+    if (a.snap) {
+      a.snap = false
+      a.cam.pos.copy(w.pos)
+      a.cam.look.copy(w.look)
+      a.cam.fov = w.fov
+      a.cam.roll = w.roll
+    } else {
+      const k = 1 - Math.exp(-w.soft * dt)
+      a.cam.pos.lerp(w.pos, k)
+      a.cam.look.lerp(w.look, 1 - Math.exp(-(w.soft + 2) * dt))
+      a.cam.fov = lerp(a.cam.fov, w.fov, 1 - Math.exp(-6 * dt))
+      a.cam.roll = lerp(a.cam.roll, w.roll, 1 - Math.exp(-5 * dt))
+    }
+    // тряска: ручная камера + удары молний / землетрясение
+    const sh = a.shake + (t > AB.dark0 ? 0.05 : 0) + (shot === 6 ? 0.22 : 0) + (t > AB.suck0 && t < AB.collapse ? 0.06 : 0)
+    cam.position.copy(a.cam.pos)
+    cam.position.x += (Math.random() - 0.5) * sh * 0.5
+    cam.position.y += (Math.random() - 0.5) * sh * 0.45
+    cam.position.z += (Math.random() - 0.5) * sh * 0.4
+    this.camFocus.copy(a.cam.look)
+    cam.lookAt(a.cam.look)
+    cam.rotateZ(a.cam.roll + (Math.random() - 0.5) * sh * 0.025)
+    this.fovOverride = a.cam.fov
+    this.camDist = cam.position.distanceTo(a.cam.look)
+    this.updateFader(dt)
+  }
+
+  /** конец сцены (досмотрели или пропустили): площадь пуста, Лугаком идёт к Филину */
+  private finishAbduction(skipped: boolean, silent = false) {
+    const a = this.abd
+    if (!a) return
+    a.done = true
+    this.abd = null
+    this.shoutUntil = 0
+    for (const p of a.npcs) {
+      const n = p.n
+      n.abd = false
+      n.pos.set(p.orig.x, p.orig.y, p.orig.z)
+      n.rig.root.rotation.set(0, n.yaw, 0)
+      n.rig.root.scale.setScalar(p.base)
+      n.rig.root.visible = false
+      n.rig.armL.rotation.set(0, 0, 0.16)
+      n.rig.armR.rotation.set(0, 0, -0.16)
+      n.rig.head.rotation.set(0, 0, 0)
+    }
+    this.rig.root.remove(a.cake)
+    this.scene.remove(a.cake)
+    this.world.showPackets?.(true)
+    a.fx.group.visible = false
+    a.fx.setOpen(0)
+    a.fx.setPower(0)
+    a.fx.setVirus(0, 0)
+    a.fx.setShock(-1)
+    if (this.flashQuad) this.flashQuad.visible = false
+    this.fovOverride = null
+    this.camera.fov = this.baseFov
+    this.camera.updateProjectionMatrix()
+    this.abdRestoreSky(a)
+    this.audio.setMusicLevel(MUSIC_BASE)
+    this.cb.onDialog(null)
+    this.dialog = null
+    if (this.alarm) this.alarm.visible = false
+    this.save.abducted = true
+    writeSave(this.save)
+    this.world.setEmpty?.(true)
+    this.syncQuest()
+    this.endSeq()
+    // Лугаком остаётся посреди пустой площади, лицом к северу — к лестнице на холм Филина
+    this.pos.set(0, this.world.terrain(0, 9), 9)
+    this.vel.set(0, 0, 0)
+    this.facing = Math.PI
+    this.grounded = true
+    this.standing = null
+    this.rig.root.rotation.x = 0
+    this.rig.root.visible = true
+    this.resetCamera()
+    this.emitProgress(true)
+    this.curtain(0, 900)
+    this.cb.onFade(0, 0)
+    if (!silent) this.cb.onToast(skipped ? 'Портал унёс всех жителей в небо! Бегом к Филину — его домик на холме, на севере 🦉' : 'Задание: поговори с Филином — его домик на холме, на севере 🦉', 6400)
+  }
+
+  private abdRestoreSky(a: Abd) {
+    const sv = (this.world.sky.material as THREE.ShaderMaterial).uniforms
+    sv.top.value.copy(a.saved.sky.top)
+    sv.mid.value.copy(a.saved.sky.mid)
+    sv.bot.value.copy(a.saved.sky.bot)
+    this.hemi.intensity = 1.45
+    this.hemi.color.copy(a.saved.hemi)
+    this.sun.intensity = 2.4
+    const f = this.scene.fog as THREE.Fog | null
+    if (f) {
+      f.color.copy(a.saved.fog)
+      f.near = this.world.fog.near
+      f.far = this.world.fog.far
+    }
   }
 
   // ---------- вирусы и урон
@@ -3265,7 +4218,7 @@ export class Game {
     if (this.mode === 'play' && !this.dialog && !this.teleporting && !this.cut && !this.seq && !this.dead) {
       if (useTrail) prompt = { text: (this.tr?.killed ?? 0) >= 3 ? 'Включить компьютер' : 'Осмотреть компьютер', kind: 'use', icon: 'computer' }
       else if (useComputer) prompt = { text: 'Включить компьютер', kind: 'use', icon: 'computer' }
-      else if (useFair) prompt = { text: this.save.quest >= 2 && !this.save.cake ? 'Включить компьютер' : 'Осмотреть компьютер', kind: 'use', icon: 'computer' }
+      else if (useFair) prompt = { text: this.save.quest >= 2 && !this.save.abducted ? 'Включить компьютер' : 'Осмотреть компьютер', kind: 'use', icon: 'computer' }
       else if (nearest) prompt = { text: `${nearest.def.species} ${nearest.def.name}`, kind: 'talk' }
     }
     const pkey = prompt ? `${prompt.kind}:${prompt.text}` : ''
@@ -3301,7 +4254,7 @@ export class Game {
           d.chars++
           changed = true
           const ch = text[d.chars - 1]
-          if (ch !== ' ' && d.chars % 2 === 0) this.audio.blip(line.me || !d.npc ? 700 : d.npc.def.pitch)
+          if (ch !== ' ' && d.chars % 2 === 0) this.audio.blip(line.who ? 880 : line.me || !d.npc ? 700 : d.npc.def.pitch)
         }
         if (changed) this.emitDialog()
       }
@@ -3379,6 +4332,8 @@ export class Game {
       lookUp: ca?.lookUp,
       alarmed: ca?.alarmed,
     })
+    if (this.abd) this.abdPose()
+    else if (this.rig.root.rotation.x !== 0) this.rig.root.rotation.x = 0
 
     // мигание после удара током
     if (!this.dead && !this.cut) {
@@ -3412,6 +4367,7 @@ export class Game {
     this.camera.position.sub(this.jitter)
     this.jitter.set(0, 0, 0)
     if (this.cut) this.updateCutCamera(dt)
+    else if (this.abd) this.updateAbductCamera(dt)
     else if (this.sceneCam) this.updateSceneCamera(dt)
     else this.updateGameCamera(dt)
     // землетрясение: камера дрожит
@@ -3422,7 +4378,7 @@ export class Game {
       this.camera.rotateZ((Math.random() - 0.5) * q * 0.04)
     }
     // при спринте угол обзора чуть шире — ощущение скорости
-    const fovT = this.baseFov + 6 * this.sprintK
+    const fovT = this.fovOverride ?? this.baseFov + 6 * this.sprintK
     if (Math.abs(this.camera.fov - fovT) > 0.04) {
       this.camera.fov = fovT
       this.camera.updateProjectionMatrix()

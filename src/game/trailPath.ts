@@ -13,6 +13,26 @@ export const GLADE_Y = 25.5
 export const GLADE_S0 = 190
 export const GLADE_S1 = 274
 export const TRAIL_END = 272
+/** плато с домиком тянется далеко назад (до самого горного кольца): по нему течёт река */
+export const PLATEAU_END = 430
+/** невидимая стена у края обрыва, когда торт уже взят: с лужайки нельзя спрыгнуть вниз */
+export const CLIFF_WALL_S = GLADE_S0 + 1.7
+
+const sm01 = (a: number, b: number, x: number) => {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
+  return t * t * (3 - 2 * t)
+}
+/**
+ * Ось реки на лужайке: gs = -z (расстояние от начала тропы вдоль «севера»).
+ * У самого обрыва русло прямое (x = 7.6, оттуда вода падает вниз), дальше плавно извивается
+ * и уходит к самому концу карты, в дымку гор.
+ */
+export function riverX(gs: number): number {
+  const amp = (2.4 + 2.2 * sm01(280, 390, gs)) * sm01(200, 236, gs)
+  return 7.6 + amp * Math.sin((gs - 190) * 0.06 + 0.6)
+}
+/** ширина русла: у обрыва — 3 м, к истоку сужается */
+export const riverW = (gs: number) => 3.0 - 1.3 * sm01(260, PLATEAU_END, gs)
 /** где кончается коридор с землёй и начинается озеро */
 export const CORR_END = 64.2
 /** первая точка, куда герой может зайти (за ней — холм) */

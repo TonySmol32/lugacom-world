@@ -3,6 +3,7 @@ import { box, lerp, mat, mesh, smooth, type MatOpts } from './materials'
 import { glowTexture } from './packets'
 import type { Collider } from './level'
 import type { OccluderFader } from './camFade'
+import { riverW, riverX } from './trailPath'
 
 // =====================================================================
 //  Опушка Филина: декорации вокруг дома на вершине «Тропы Филина».
@@ -342,6 +343,8 @@ export function buildGladeDecor(c: GladeCtx) {
     for (let s = s0 + 3; s < 270; s += 4.6 + rand() * 3.2) {
       if (side < 0 && s > 244) continue
       const x = side * (9.95 + rand() * 1.5)
+      // река извивается по лужайке: в воде кустов и камней нет
+      if (Math.abs(x - riverX(s)) < riverW(s) / 2 + 1.5) continue
       const r = rand()
       if (r < 0.5) bush(x, -s, 0.7 + rand() * 0.5)
       else if (r < 0.8) rock(x, -s, 0.5 + rand() * 0.6)
@@ -450,14 +453,17 @@ export function buildGladeDecor(c: GladeCtx) {
 
   // ---------------------------------------------------------------- прудик с утёнком
   {
-    const px = 5.6
+    // прудик — широкая заводь на реке: вода втекает с севера и вытекает на юг
     const pz = hz - 6.3
+    const px = riverX(-pz)
     const R = 2.5
+    const inChannel = (a: number) => Math.abs(Math.sin(a)) > 0.8
     const water = mesh(new THREE.CylinderGeometry(R, R, 0.05, 28), 0x4fd8ff, px, Y + 0.06, pz, group, { emissive: 0x1a8fd0, ei: 0.7, plain: true })
     water.castShadow = false
-    mesh(new THREE.CylinderGeometry(R + 0.35, R + 0.35, 0.05, 28), 0x6b6a88, px, Y + 0.05, pz, group, { flat: true }).castShadow = false
+    mesh(new THREE.CylinderGeometry(R + 0.35, R + 0.35, 0.03, 28), 0x6b6a88, px, Y + 0.025, pz, group, { flat: true }).castShadow = false
     for (let i = 0; i < 16; i++) {
       const a = (i / 16) * Math.PI * 2
+      if (inChannel(a)) continue
       const m = mesh(rockGeo, i % 2 ? 0x9b95bd : 0x8d8aa8, px + Math.cos(a) * (R + 0.35), Y + 0.2, pz + Math.sin(a) * (R + 0.35), group, { flat: true })
       m.scale.set(0.45 + rand() * 0.25, 0.3 + rand() * 0.15, 0.45 + rand() * 0.25)
       m.rotation.y = rand() * 3
@@ -478,6 +484,7 @@ export function buildGladeDecor(c: GladeCtx) {
     // камыши
     for (let i = 0; i < 12; i++) {
       const a = 3.6 + i * 0.36 + rand() * 0.2
+      if (inChannel(a)) continue
       const d = R + 0.9 + rand() * 0.5
       const x = px + Math.cos(a) * d
       const z = pz + Math.sin(a) * d
