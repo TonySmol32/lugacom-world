@@ -7,8 +7,10 @@ import { buildTrail, GLADE_Y, TRAIL_END } from './trail'
 import { PixelFx, raccoonCloud } from './pixelFx'
 import { VIRUS, VirusMob } from './virus'
 import { optimizeWorld } from './optimize'
+import { buildGreenNet } from './greenNet'
+import { isWorldUnlocked, type WorldId } from './worlds'
 import { Q, applyTier, qualityIsAuto, refineTier } from './quality'
-import { ABD_AFTER, ABD_HOME, ABD_SHOUTS, COMPUTER_TOAST, INTRO_LINES, NPCS, OWL_AGAIN, OWL_TRUTH, owlLines, TRAIL_CAKE_FOUND, TRAIL_CAKE_TAKEN, TRAIL_INTRO, TRAIL_MINIS, TRAIL_QUAKE, TRAIL_QUAKE2, TRAIL_SKY, type Line, type NpcDef, type OwlTag } from './dialogs'
+import { ABD_AFTER, ABD_HOME, ABD_SHOUTS, COMPUTER_TOAST, GREEN_ARRIVE, INTRO_LINES, NPCS, OWL_AGAIN, OWL_TRUTH, owlLines, TRAIL_CAKE_FOUND, TRAIL_CAKE_TAKEN, TRAIL_INTRO, TRAIL_MINIS, TRAIL_QUAKE, TRAIL_QUAKE2, TRAIL_SKY, type Line, type NpcDef, type OwlTag } from './dialogs'
 import { Particles } from './particles'
 import { PORTAL_TILT, PORTAL_Y, buildCakeProp, buildPortalFx, type PortalFx } from './abduction'
 import { rad } from './fairLayout'
@@ -93,6 +95,8 @@ export interface GameCallbacks {
   onInputMode?: (mode: InputMode, style: PadStyle) => void
   /** геймпад в главном меню: навигация и подтверждение */
   onMenuNav?: (nav: 'up' | 'down' | 'left' | 'right' | 'confirm' | 'back') => void
+  /** компьютер на ярмарке: открыть / закрыть окно «Выбор мира» (игра на это время стоит на паузе) */
+  onWorldSelect?: (open: boolean) => void
   /** началась / закончилась катсцена (HUD прячется, появляются чёрные полосы) */
   onCutscene?: (active: boolean) => void
   /** чёрный занавес поверх экрана: 0 — прозрачный, 1 — полностью чёрный */
@@ -404,6 +408,8 @@ export class Game {
   private menuShiftYTarget = 0
   private checkpoint = 0
   private lastPct = -1
+  /** открыто окно «Выбор мира» (компьютер на ярмарке) */
+  private worldSel = false
   private teleporting: { t0: number } | null = null
   private arriveAt = -1
   private digitize = 0
@@ -585,7 +591,7 @@ export class Game {
   private getWorld(id: LevelId): World {
     let w = this.worlds[id]
     if (w) return w
-    w = id === 'forest' ? buildWorld() : id === 'fair' ? buildFair() : buildTrail()
+    w = id === 'forest' ? buildWorld() : id === 'fair' ? buildFair() : id === 'trail' ? buildTrail() : buildGreenNet()
     // тысячи мелких мешей → десятки крупных (главный выигрыш по draw call'ам на телефонах)
     if (!location.search.includes('nomerge')) {
       const st = optimizeWorld(w)
@@ -777,8 +783,14 @@ export class Game {
     }
     this.dialog = null
     this.cb.onDialog(null)
+    this.closeWorldSelect(true)
     if (this.abd) this.finishAbduction(true, true)
     this.abortDead()
+    if (this.level === 'greennet') {
+      // Зелёная сеть пока заглушка: «Продолжить» вернёт на ярмарку, к компьютеру
+      this.switchLevel('fair')
+      this.world.setComputerOn(false)
+    }
     if (this.level === 'trail') {
       // сюжетный уровень не «замораживаем»: вернёмся на ярмарку, к компьютеру
       this.switchLevel('fair')
@@ -1194,7 +1206,7 @@ export class Game {
     }
     if (f.activity) this.setInputMode('gamepad')
     else if (this.padStyleSent !== this.pad.style && this.inputMode === 'gamepad') this.setInputMode('gamepad')
-    if (this.mode === 'title') {
+    if (this.mode === 'title' || this.worldSel) {
       this.padJump = f.jumpHeld
       if (f.navY < 0) this.cb.onMenuNav?.('up')
       else if (f.navY > 0) this.cb.onMenuNav?.('down')
@@ -1365,7 +1377,7 @@ export class Game {
     this.locked = document.pointerLockElement === this.renderer.domElement
     this.cb.onLock?.(this.locked)
     // Esc при захваченном курсоре браузер «съедает» — считаем это выходом в меню
-    if (was && !this.locked && this.mode === 'play' && document.hasFocus() && !document.hidden) this.exitToMenu()
+    if (was && !this.locked && this.mode === 'play' && !this.worldSel && document.hasFocus() && !document.hidden) this.exitToMenu()
   }
   private onMouseLeave = () => {
     this.mouseN.active = false
@@ -1373,6 +1385,8 @@ export class Game {
   private onContext = (e: Event) => e.preventDefault()
   private onKeyDown = (e: KeyboardEvent) => {
     if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault()
+    // окно «Выбор мира» само слушает клавиши (стрелки, Enter, Esc)
+    if (this.worldSel) return
     if (e.code === 'Escape') {
       if (this.mode === 'play') {
         e.preventDefault()
@@ -2297,7 +2311,7 @@ export class Game {
       }
       return
     }
-    q.sync(this.save.quest, this.save.keys, this.save.abducted)
+    q.sync(this.save.quest, this.save.keys, this.save.abducted, this.save.owlTold)
     this.emitQuest()
   }
 
@@ -2309,8 +2323,8 @@ export class Game {
     let title: string
     let hint: string
     if (this.save.abducted && this.save.owlTold) {
-      title = 'Спасти друзей'
-      hint = 'Магавирус унёс всех жителей в небо. Филин ищет путь к ним — продолжение следует…'
+      title = 'Найди зацепки'
+      hint = 'Мегавирус унёс всех в небо. Подойди к компьютеру у входа и выбери мир — Зелёная сеть. Собирай ключи: Филин сделает новые пароли'
     } else if (this.save.abducted) {
       title = 'Поговори с Филином'
       hint = 'Куда все пропали? Его домик на холме, на севере — иди к маркеру'
@@ -2363,8 +2377,8 @@ export class Game {
       this.syncQuest()
       this.audio.star()
       this.haptics.checkpoint()
-      this.cb.onToast('Магавирус похитил всех жителей! Нужно их спасти 💜', 5200)
-      this.after(1.2, () => this.cb.onLevelTitle('Спасти друзей', 'Продолжение следует…'))
+      this.cb.onToast('Компьютер у входа теперь открывает миры! Пока доступна только Зелёная сеть 🌿', 6200)
+      this.after(1.2, () => this.cb.onLevelTitle('Спасти друзей', 'Отправляйся в Зелёную сеть'))
     } else if (tag === 'again') {
       this.audio.star()
     } else if (tag === 'finish') {
@@ -2384,13 +2398,14 @@ export class Game {
     let target: THREE.Vector3 | null = null
     let label = ''
     const q = this.world.quest
-    if (this.mode === 'play' && !this.cut && !this.seq && !this.teleporting && this.level === 'fair' && q) {
+    if (this.mode === 'play' && !this.cut && !this.seq && !this.teleporting && !this.worldSel && this.level === 'fair' && q) {
       const st = this.save.quest
       if ((this.save.abducted && !this.save.owlTold) || (!this.save.abducted && (st === 0 || (st === 1 && this.save.keys === 7)))) {
         target = q.owlPos.clone()
         target.y += 4.4
         label = 'Филин Бубо'
-      } else if (st >= 2 && !this.save.abducted) {
+      } else if (st >= 2 && (!this.save.abducted || this.save.owlTold)) {
+        // путь открыт: компьютер у входа (до похищения — к дому Филина, после рассказа Филина — выбор мира)
         target = this.world.computerPos.clone()
         target.y += 3.6
         label = 'Компьютер'
@@ -2449,7 +2464,7 @@ export class Game {
   /** подсказка «что делать дальше» на ярмарке */
   private fairHint() {
     const st = this.save.quest
-    if (this.save.abducted) return this.save.owlTold ? 'Магавирус унёс всех в небо. Нужно их спасти — продолжение следует…' : 'На площади пусто… Куда все делись? Поговори с Филином — его домик на холме, на севере.'
+    if (this.save.abducted) return this.save.owlTold ? 'Мегавирус унёс всех в небо. Компьютер у входа открывает миры — отправляйся в Зелёную сеть и ищи зацепки!' : 'На площади пусто… Куда все делись? Поговори с Филином — его домик на холме, на севере.'
     if (st === 0) return 'Ярмарка ещё не началась. Собирай пакеты данных, а загляни к Филину — его домик на холме на севере!'
     if (st === 1) return this.save.keys === 7 ? 'Все ключи собраны — неси их Филину!' : 'Найди три ключа для Филина — они спрятаны где-то на ярмарке.'
     return 'Компьютер у входа включён — он перенесёт тебя к дому Филина.'
@@ -2457,6 +2472,11 @@ export class Game {
 
   /** компьютер на ярмарке: после квеста — дорога дальше, до квеста — закрыт */
   private useFairComputer() {
+    if (this.save.abducted && this.save.owlTold) {
+      // Филин всё рассказал: компьютер открывает окно «Выбор мира»
+      this.openWorldSelect()
+      return
+    }
     if (this.save.abducted) {
       const cp = this.world.computerPos
       this.audio.gasp()
@@ -2478,16 +2498,24 @@ export class Game {
   }
 
   // ---------------------------------------------------------------- телепорт
-  private startTeleport(dest: 'fair' | 'trail' | 'village' = 'fair') {
+  private startTeleport(dest: 'fair' | 'trail' | 'village' | 'green' | 'home' = 'fair') {
     this.teleporting = { t0: this.time }
     this.world.setComputerOn(true)
     this.audio.teleport()
     this.haptics.finish()
     this.cb.onPrompt(null)
     this.promptKey = ''
-    this.cb.onToast(dest === 'fair' ? COMPUTER_TOAST : dest === 'trail' ? 'Компьютер включён! Переносимся к тропе Филина…' : 'Компьютер включён! Возвращаемся в деревню…', 2400)
+    const toast: Record<typeof dest, string> = {
+      fair: COMPUTER_TOAST,
+      trail: 'Компьютер включён! Переносимся к тропе Филина…',
+      village: 'Компьютер включён! Возвращаемся в деревню…',
+      green: 'Вход в Зелёную сеть… Держись за пакеты данных!',
+      home: 'Компьютер включён! Возвращаемся на ярмарку…',
+    }
+    this.cb.onToast(toast[dest], 2400)
     this.scheduled.push({ t: this.time + 0.95, fn: () => this.cb.onFade(1, 450) })
-    this.scheduled.push({ t: this.time + 1.5, fn: () => (dest === 'fair' ? this.arriveAtFair() : dest === 'trail' ? this.arriveAtTrail() : this.arriveAtVillage()) })
+    const arrive = { fair: () => this.arriveAtFair(), trail: () => this.arriveAtTrail(), village: () => this.arriveAtVillage(), green: () => this.arriveAtGreenNet(), home: () => this.arriveBackAtFair() }
+    this.scheduled.push({ t: this.time + 1.5, fn: arrive[dest] })
   }
 
   /** компьютер ярмарки → тропа к дому Филина */
@@ -2523,6 +2551,95 @@ export class Game {
     writeSave(this.save)
     this.switchLevel('fair')
     this.startAbduction()
+  }
+
+  // ---------------------------------------------------------------- выбор мира (компьютер на ярмарке)
+  /** окно «Выбор мира»: игра стоит, курсор свободен для кликов */
+  private openWorldSelect() {
+    if (this.worldSel) return
+    this.worldSel = true
+    this.keys.clear()
+    this.stick.x = this.stick.y = 0
+    this.padMove.x = this.padMove.y = 0
+    this.jumpHeld = false
+    this.poundQueued = false
+    this.sprintTouch = false
+    this.vel.x = this.vel.z = 0
+    this.promptKey = ''
+    this.cb.onPrompt(null)
+    this.markerKey = ''
+    this.cb.onMarker?.(null)
+    if (document.pointerLockElement === this.renderer.domElement) document.exitPointerLock?.()
+    this.audio.star()
+    this.haptics.checkpoint()
+    this.cb.onWorldSelect?.(true)
+  }
+
+  /** закрыть окно выбора мира (Esc / «назад»); quiet — без звука и без возврата курсора (выход в меню) */
+  closeWorldSelect(quiet = false) {
+    if (!this.worldSel) return
+    this.worldSel = false
+    this.cb.onWorldSelect?.(false)
+    if (!quiet) this.requestLock()
+  }
+
+  /** игрок выбрал мир в окне. Открыт только «Зелёная сеть»; остальные пока закрыты (нужны ключи → новые пароли Филина) */
+  chooseWorld(id: WorldId) {
+    if (!this.worldSel) return
+    if (!isWorldUnlocked(id)) {
+      this.audio.gasp()
+      this.cb.onToast('Этот мир закрыт: Филин забыл пароль. Собирай ключи — и он сделает новые! 🗝️', 3600)
+      return
+    }
+    this.worldSel = false
+    this.cb.onWorldSelect?.(false)
+    this.requestLock()
+    if (id === 'greennet') this.startTeleport('green')
+  }
+
+  /** компьютер ярмарки → Зелёная сеть (глобальная локация) */
+  private arriveAtGreenNet() {
+    if (!this.teleporting) return
+    this.teleporting = null
+    this.world.setComputerOn(false)
+    const first = !this.save.greenNet
+    this.save.greenNet = true
+    writeSave(this.save)
+    this.switchLevel('greennet')
+    this.arriveAt = this.time
+    this.digitize = 1
+    this.introTurn = 0.8
+    this.audio.star()
+    this.cb.onFade(0, 900)
+    this.cb.onLevelTitle(this.world.name, 'Глобальная локация')
+    for (let i = 0; i < 40; i++) {
+      const a = Math.random() * Math.PI * 2
+      this.particles.emit(this.pos.x, this.pos.y + 0.2, this.pos.z, Math.cos(a) * 3, 2 + Math.random() * 4, Math.sin(a) * 3, 1, 0.16, i % 2 ? 0x59ffb0 : 0xffffff, -2)
+    }
+    // TODO: ПЕРВЫЙ БОЛЬШОЙ УРОВЕНЬ — здесь, в Зелёной сети (глобальной локации), начнётся первый большой уровень.
+    //       Сейчас это заглушка: площадка с компьютером и вратами «скоро» (см. greenNet.ts).
+    if (first) this.after(1.9, () => this.say(GREEN_ARRIVE, () => this.cb.onToast('Здесь будет первый большой уровень — продолжение следует… 🌿', 4800)))
+    else this.after(3.2, () => this.cb.onToast('Зелёная сеть: здесь будет первый большой уровень — продолжение следует… 🌿', 4800))
+  }
+
+  /** компьютер Зелёной сети → обратно на ярмарку */
+  private arriveBackAtFair() {
+    if (!this.teleporting) return
+    this.teleporting = null
+    this.world.setComputerOn(false)
+    this.switchLevel('fair')
+    this.world.setComputerOn(false)
+    this.arriveAt = this.time
+    this.digitize = 1
+    this.introTurn = 0.8
+    this.audio.star()
+    this.cb.onFade(0, 900)
+    this.cb.onLevelTitle(this.world.name, 'Площадь праздника')
+    for (let i = 0; i < 40; i++) {
+      const a = Math.random() * Math.PI * 2
+      this.particles.emit(this.pos.x, this.pos.y + 0.2, this.pos.z, Math.cos(a) * 3, 2 + Math.random() * 4, Math.sin(a) * 3, 1, 0.16, i % 2 ? 0x59e0ff : 0xffffff, -2)
+    }
+    this.after(3.2, () => this.cb.onToast(this.fairHint(), 5200))
   }
 
   private arriveAtFair() {
@@ -2791,6 +2908,7 @@ export class Game {
     this.cakeFly = -1
     this.threatK = this.threatTarget = 0
     this.giantT = 0
+    T.house.setSolid(false)
     T.interior.show(false)
     T.interior.setCake(true)
     T.giant.show(false)
@@ -2933,6 +3051,8 @@ export class Game {
     const T = this.world.trail!
     const H = T.house
     this.beginSeq('house', false, H.y, () => this.finishHouseScene(true))
+    // камера сбоку, но дом в это время не должен быть прозрачным (ни на входе, ни у двери)
+    H.setSolid(true)
     this.vel.set(0, 0, 0)
     this.camShot(H.doorStand.x + 6, H.y + 3.2, H.doorStand.z + 10, H.doorStand.x, H.y + 2.3, H.doorStand.z, 2.2, 3)
     this.walkTo(H.doorStand.x, H.doorStand.z + 0.4, 4.4, () => {
@@ -2957,10 +3077,12 @@ export class Game {
     q.floorY = I.enter.y
     this.pos.copy(I.enter)
     this.facing = Math.PI / 2
-    this.camShot(...I.at(2.0, 3.3, 11).toArray(), ...I.at(-1.0, 1.9, 0).toArray(), 2, 2, true)
+    // комната закрыта стенами и потолком: камера стоит ВНУТРИ, сбоку — в передней части комнаты,
+    // в кадре дверь, герой, торт и потолок (ничего не прозрачное)
+    this.camShot(...I.at(5.0, 3.0, 4.6).toArray(), ...I.at(-3.0, 1.9, 0.4).toArray(), 2, 2, true)
     this.curtain(0, 500)
     this.after(0.9, () => {
-      this.camShot(...I.at(1.2, 2.7, 7.6).toArray(), ...I.at(-0.4, 2.0, 0).toArray(), 0.8, 1.6)
+      this.camShot(...I.at(4.6, 3.0, 4.6).toArray(), ...I.at(-1.0, 1.8, 0.2).toArray(), 0.8, 1.6)
       this.walkTo(I.stand.x, I.stand.z, 2.8, () => this.cakeMoment())
     })
   }
@@ -3056,6 +3178,7 @@ export class Game {
     if (!tr || !T) return
     const H = T.house
     tr.houseDone = true
+    H.setSolid(false)
     T.interior.show(false)
     T.interior.setCake(false)
     T.giant.show(true)
@@ -3096,7 +3219,7 @@ export class Game {
 
   // ---------------------------------------------------------------- катсцена «Похищение»
   // Деревня собралась на площади встречать Лугакома с тортом. Небо темнеет, над площадью раскрывается
-  // гигантский спиральный портал, из него выплывает магавирус, воронка поднимает жителей в небо.
+  // гигантский спиральный портал, из него выплывает мегавирус, воронка поднимает жителей в небо.
   // Лугаком бросается спасать Клика, но не успевает. Портал схлопывается, площадь пуста.
   // Режиссёр — чистая функция времени abd.t (оно замирает во время диалогов и замедляется в слоу-мо).
 
@@ -3777,7 +3900,7 @@ export class Game {
       w.roll = 0.14 - 0.1 * u
       w.soft = 20
     } else if (t < AB.collapse - 0.1) {
-      // 9. он тянется к небу; последние друзья исчезают, магавирус смотрит вниз
+      // 9. он тянется к небу; последние друзья исчезают, мегавирус смотрит вниз
       shot = 9
       const u = ease(u01(AB.low1, AB.collapse))
       w.pos.set(L.x + lerp(2.0, 1.2, u), 0.7 + u * 1.5, L.z + lerp(3.4, 4.6, u))
@@ -4077,7 +4200,7 @@ export class Game {
       const rot = (this.keys.has('KeyR') ? 1 : 0) - (this.keys.has('KeyQ') ? 1 : 0)
       if (rot) this.addCamOff(rot * dt * 2)
       // мышь без захвата: камера плавно поворачивается, когда курсор у краёв экрана
-      if (this.mouseN.active && !this.locked && !this.dialog) {
+      if (this.mouseN.active && !this.locked && !this.dialog && !this.worldSel) {
         const dz = 0.38
         const ax = Math.abs(this.mouseN.x)
         const ay = Math.abs(this.mouseN.y)
@@ -4213,12 +4336,20 @@ export class Game {
       useTrail = Math.hypot(this.pos.x - cp.x, this.pos.z - cp.z) < 3.4 && this.pos.y > GLADE_Y - 1
     }
 
+    // компьютер в Зелёной сети: назад на ярмарку
+    let useGreen = false
+    if (this.mode === 'play' && !this.cut && this.level === 'greennet' && !this.teleporting && !this.dialog && this.grounded) {
+      const cp = this.world.computerPos
+      useGreen = Math.hypot(this.pos.x - cp.x, this.pos.z - cp.z) < 3.4
+    }
+
     // подсказка «нажми E»
     let prompt: PromptState | null = null
-    if (this.mode === 'play' && !this.dialog && !this.teleporting && !this.cut && !this.seq && !this.dead) {
+    if (this.mode === 'play' && !this.dialog && !this.teleporting && !this.cut && !this.seq && !this.dead && !this.worldSel) {
       if (useTrail) prompt = { text: (this.tr?.killed ?? 0) >= 3 ? 'Включить компьютер' : 'Осмотреть компьютер', kind: 'use', icon: 'computer' }
       else if (useComputer) prompt = { text: 'Включить компьютер', kind: 'use', icon: 'computer' }
-      else if (useFair) prompt = { text: this.save.quest >= 2 && !this.save.abducted ? 'Включить компьютер' : 'Осмотреть компьютер', kind: 'use', icon: 'computer' }
+      else if (useGreen) prompt = { text: 'Вернуться на ярмарку', kind: 'use', icon: 'computer' }
+      else if (useFair) prompt = { text: this.save.abducted && this.save.owlTold ? 'Выбрать мир' : this.save.quest >= 2 && !this.save.abducted ? 'Включить компьютер' : 'Осмотреть компьютер', kind: 'use', icon: 'computer' }
       else if (nearest) prompt = { text: `${nearest.def.species} ${nearest.def.name}`, kind: 'talk' }
     }
     const pkey = prompt ? `${prompt.kind}:${prompt.text}` : ''
@@ -4230,10 +4361,11 @@ export class Game {
     // диалог / взаимодействие
     const spaceAdvance = !!this.dialog && this.jumpAt > this.time - 0.05
     if (this.interactQueued || spaceAdvance) {
-      if (this.mode === 'play' && !this.teleporting && !this.cut?.skipping) {
+      if (this.mode === 'play' && !this.teleporting && !this.cut?.skipping && !this.worldSel) {
         if (this.dialog) this.advanceDialog()
         else if (this.interactQueued && this.grounded) {
-          if (useComputer) this.startTeleport()
+          if (useGreen) this.startTeleport('home')
+          else if (useComputer) this.startTeleport()
           else if (useTrail) this.useTrailComputer()
           else if (useFair) this.useFairComputer()
           else if (nearest) this.startDialog(nearest)

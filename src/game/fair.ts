@@ -187,6 +187,15 @@ function noticeTexture(lines: string[], w: number, h: number, bg: string, fg: st
 }
 
 // ---------------------------------------------------------------- киоск
+// ---------------------------------------------------------------- названия на вывесках
+// После похищения палатки и лавки стоят на месте — пропадают только НАЗВАНИЯ на вывесках
+// (доска остаётся пустой). Когда звери вернутся, названия вернутся: см. setEmpty(false) в buildFair.
+const NAME_SIGNS: { full: THREE.Texture; make: () => THREE.Texture; blank?: THREE.Texture }[] = []
+/** пометить материал вывески: его текстуру с названием можно подменить на пустую доску */
+function nameSign(m: THREE.Material, full: THREE.Texture, blank: () => THREE.Texture) {
+  m.userData.nameSign = NAME_SIGNS.push({ full, make: blank }) - 1
+}
+
 function buildKiosk(k: KioskDef): THREE.Group {
   const g = new THREE.Group()
   const WOOD = 0x7a4a2c
@@ -277,7 +286,10 @@ function buildKiosk(k: KioskDef): THREE.Group {
   // вывеска на яркой доске
   for (const sx of [-1, 1]) box(0.1, 1.6, 0.1, WOOD, sx * 1.2, 3.25, -1.0, g)
   box(2.95, 0.8, 0.1, k.c2, 0, 4.18, -1.0, g, { plain: true })
-  const signMat = new THREE.MeshBasicMaterial({ map: woodSignTexture(k.sign, 512, 102, 70, '#ffe9a8', css(shade(k.c1, 0.62))) })
+  const signBg = css(shade(k.c1, 0.62))
+  const signTex = woodSignTexture(k.sign, 512, 102, 70, '#ffe9a8', signBg)
+  const signMat = new THREE.MeshBasicMaterial({ map: signTex })
+  nameSign(signMat, signTex, () => woodSignTexture('', 512, 102, 70, '#ffe9a8', signBg))
   const sg = new THREE.Mesh(new THREE.PlaneGeometry(2.7, 0.55), signMat)
   sg.position.set(0, 4.18, -0.94)
   g.add(sg)
@@ -343,7 +355,10 @@ function buildShop(d: ShopDef): THREE.Group {
   const fz = D / 2
   // вывеска
   box(6.9, 1.1, 0.16, 0x4a2a14, 0, BASE + H - 0.62, fz + 0.1, g)
-  const sg = new THREE.Mesh(new THREE.PlaneGeometry(6.6, 0.98), new THREE.MeshBasicMaterial({ map: woodSignTexture(d.name, 1100, 164, 104, '#ffe9a8') }))
+  const shopTex = woodSignTexture(d.name, 1100, 164, 104, '#ffe9a8')
+  const shopSignMat = new THREE.MeshBasicMaterial({ map: shopTex })
+  nameSign(shopSignMat, shopTex, () => woodSignTexture('', 1100, 164, 104, '#ffe9a8'))
+  const sg = new THREE.Mesh(new THREE.PlaneGeometry(6.6, 0.98), shopSignMat)
   sg.position.set(0, BASE + H - 0.62, fz + 0.19)
   g.add(sg)
   for (const sx of [-1, 1]) box(0.22, 0.22, 0.12, 0xffd84a, sx * 3.25, BASE + H - 0.62, fz + 0.2, g, { emissive: 0xffc400, ei: 0.5 })
@@ -717,9 +732,9 @@ export function buildFair(): World {
     addCyl(0, 0, 0.5)
   }
 
-  // палатки (киоски и лавки), их коллайдеры и шарики — исчезают, когда площадь пустеет
+  // палатки (киоски и лавки) и их шарики. Когда площадь пустеет, они СТОЯТ на месте
+  // (и коллайдеры тоже) — меняются только надписи-названия на вывесках
   const tentObjs: THREE.Object3D[] = []
-  const tentCols: Collider[] = []
 
   // ---------------- киоски ----------------
   for (const k of KIOSKS) {
@@ -730,7 +745,6 @@ export function buildFair(): World {
     const kcol: Collider = { type: 'box', x: k.x, z: k.z, hw: 1.85, hd: 1.45, rot: k.rot, top: 1000, solid: true }
     colliders.push(kcol)
     tentObjs.push(g)
-    tentCols.push(kcol)
     fader.add(g, { kind: 'box', x: k.x, z: k.z, hw: 1.9, hd: 1.5, rot: k.rot, bottom: 0, top: 5.0 })
   }
 
@@ -743,7 +757,6 @@ export function buildFair(): World {
     const scol: Collider = { type: 'box', x: s.x, z: s.z, hw: s.w / 2 + 0.35, hd: s.d / 2 + 0.35, rot: s.rot, top: 1000, solid: true }
     colliders.push(scol)
     tentObjs.push(g)
-    tentCols.push(scol)
     fader.add(g, { kind: 'box', x: s.x, z: s.z, hw: s.w / 2 + 0.6, hd: s.d / 2 + 0.5, rot: s.rot, bottom: 0, top: s.h + 3.8 })
     if (s.id === 'exchange') {
       // вращающийся пакет данных над обменником
@@ -1065,12 +1078,13 @@ export function buildFair(): World {
     }
   })
   let emptied = false
-  const syncQuest = (stage: number, mask: number, cake = false) => {
+  const syncQuest = (stage: number, mask: number, cake = false, worlds = false) => {
     questStage = stage
-    // после тропы все ключи давно собраны: маяк снова горит над Филином, компьютер «молчит»
+    // после тропы все ключи давно собраны: маяк снова горит над Филином, компьютер «молчит»,
+    // пока Филин не расскажет про мегавирус; потом компьютер становится выбором мира
     quest.sync(cake ? 0 : stage, mask)
-    comp.setTitle(cake ? 'НЕТ СИГНАЛА' : stage >= 2 ? 'ДОМ ФИЛИНА' : 'ЖДЁТ КЛЮЧЕЙ')
-    comp.setSub(cake ? 'ПУСТО' : stage >= 2 ? '▶ ВОЙТИ' : 'ЗАКРЫТО')
+    comp.setTitle(cake ? (worlds ? 'ВЫБОР МИРА' : 'НЕТ СИГНАЛА') : stage >= 2 ? 'ДОМ ФИЛИНА' : 'ЖДЁТ КЛЮЧЕЙ')
+    comp.setSub(cake ? (worlds ? '▶ ВЫБРАТЬ' : 'ПУСТО') : stage >= 2 ? '▶ ВОЙТИ' : 'ЗАКРЫТО')
     // ключ из ящика уже подобран — ящик остаётся разбитым
     const kc = crates.find((c) => c.key)
     if (kc && (mask & 4) !== 0 && kc.alive) {
@@ -1498,11 +1512,20 @@ export function buildFair(): World {
     setEmpty: (on: boolean) => {
       if (on === emptied) return
       emptied = on
-      for (const o of tentObjs) o.visible = !on
-      for (const c of tentCols) {
-        const i = colliders.indexOf(c)
-        if (on && i >= 0) colliders.splice(i, 1)
-        else if (!on && i < 0) colliders.push(c)
+      // палатки, лавки, шарики и коллайдеры остаются на месте; пропадают только названия на вывесках.
+      // TODO: когда звери вернутся на ярмарку — вызвать setEmpty(false) (названия появятся снова)
+      // или по одному «возвращать» названия палаток по мере спасения жителей.
+      for (const root of tentObjs) {
+        root.traverse((n) => {
+          const m = n as THREE.Mesh
+          if (!m.isMesh || Array.isArray(m.material)) return
+          const mt = m.material as THREE.MeshBasicMaterial
+          const id = mt.userData?.nameSign as number | undefined
+          if (id === undefined) return
+          const sgn = NAME_SIGNS[id]
+          mt.map = on ? (sgn.blank ??= sgn.make()) : sgn.full
+          mt.needsUpdate = true
+        })
       }
     },
     onBounce: (c, power, px, pz) => quest.onBounce(c, power, px, pz),

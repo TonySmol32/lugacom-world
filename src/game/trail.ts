@@ -56,6 +56,8 @@ export interface TrailApi {
     /** где герой оказывается, когда начинается бой (и где собирается после смерти) */
     start: { x: number; z: number }
     setDoor: (v: number) => void
+    /** держать дом непрозрачным (пока идёт сцена «за тортом»): камера стоит сбоку, но дом не должен таять */
+    setSolid: (on: boolean) => void
     box: { x: number; z: number; hw: number; hd: number }
   }
   interior: {
@@ -188,33 +190,103 @@ function buildOwlHouse(): THREE.Group {
 }
 
 // ---------------------------------------------------------------- интерьер (отдельная комнатка вдали от уровня)
+/** потолок изнутри: доски и балки (рисуем сами — без освещения, чтобы он был ровным и не темнел/не зеленел от света земли) */
+function ceilingTexture() {
+  return canvasTexture(1024, 768, (g) => {
+    g.fillStyle = '#c9975f'
+    g.fillRect(0, 0, 1024, 768)
+    // доски вдоль комнаты
+    for (let x = 0; x < 1024; x += 64) {
+      g.fillStyle = x % 128 ? 'rgba(255,230,180,0.10)' : 'rgba(90,50,20,0.10)'
+      g.fillRect(x, 0, 64, 768)
+      g.fillStyle = 'rgba(70,38,16,0.45)'
+      g.fillRect(x, 0, 3, 768)
+    }
+    // стыки досок
+    for (let y = 40; y < 768; y += 150) {
+      for (let x = 0; x < 1024; x += 64) {
+        const o = ((x / 64) * 53) % 150
+        g.fillStyle = 'rgba(70,38,16,0.35)'
+        g.fillRect(x + 3, (y + o) % 768, 61, 2)
+      }
+    }
+    // поперечные балки (в текстуре они тёмные, с бликом снизу)
+    for (let i = 0; i < 5; i++) {
+      const bx = 1024 * ((i + 0.5) / 5) - 26
+      g.fillStyle = '#6a3f20'
+      g.fillRect(bx, 0, 52, 768)
+      g.fillStyle = '#8a5a34'
+      g.fillRect(bx + 6, 0, 40, 768)
+      g.fillStyle = 'rgba(0,0,0,0.25)'
+      g.fillRect(bx, 0, 4, 768)
+      g.fillRect(bx + 48, 0, 4, 768)
+    }
+    // рамка по периметру (карниз)
+    g.strokeStyle = '#6a3f20'
+    g.lineWidth = 26
+    g.strokeRect(0, 0, 1024, 768)
+  })
+}
+
 function buildInterior() {
   const g = new THREE.Group()
   g.position.copy(IC)
   g.visible = false
   const WOODF = 0xb07a4a
-  // пол в досках
-  box(13, 0.4, 10, WOODF, 0, -0.2, 0, g)
-  for (let i = -5; i <= 5; i++) box(0.05, 0.02, 10, 0x8a5a36, i * 1.1, 0.01, 0, g, { plain: true })
-  // стены: задняя, левая (с дверью), правая (с совиным окном)
-  box(13, 5.4, 0.3, 0xf3dcae, 0, 2.7, -5.1, g)
-  box(13.2, 0.3, 0.45, 0x7a4a2c, 0, 5.5, -5.1, g)
-  box(0.3, 5.4, 4.2, 0xf3dcae, -6.5, 2.7, -3.0, g)
-  box(0.3, 5.4, 3.2, 0xf3dcae, -6.5, 2.7, 3.4, g)
-  box(0.3, 2.3, 2.0, 0xf3dcae, -6.5, 4.25, 0.4, g)
-  box(0.34, 3.1, 0.22, 0x7a4a2c, -6.5, 1.55, -0.62, g)
-  box(0.34, 3.1, 0.22, 0x7a4a2c, -6.5, 1.55, 1.42, g)
-  box(0.3, 5.4, 10, 0xf3dcae, 6.5, 2.7, 0, g)
-  // свет за дверью
-  const out = new THREE.Mesh(new THREE.PlaneGeometry(2.0, 3.1), new THREE.MeshBasicMaterial({ color: 0xcdeeff }))
-  out.position.set(-6.85, 1.55, 0.4)
+  const WALLC = 0xf3dcae
+  // Комната ЦЕЛИКОМ закрыта: пол, четыре стены (в левой — дверной проём), потолок.
+  // Размер по полу: x ∈ [-6.5, 6.5], z ∈ [-5, 5], высота 5.4.
+  // Стены и потолок не отбрасывают тень (комната освещена ровно), потолок не «растворяется» —
+  // камера в сцене стоит ВНУТРИ комнаты, сбоку.
+  const wall = (w: number, h: number, d: number, color: number, x: number, y: number, z: number) => {
+    const m = box(w, h, d, color, x, y, z, g)
+    m.castShadow = false
+    return m
+  }
+  // пол в досках (заходит под стены — швов нет)
+  box(13.8, 0.4, 10.6, WOODF, 0, -0.2, 0, g)
+  for (let i = -5; i <= 5; i++) box(0.05, 0.02, 10.4, 0x8a5a36, i * 1.1, 0.01, 0, g, { plain: true })
+  // стены: задняя и передняя (с круглым окном), правая (с совиным окном), левая (с дверью)
+  wall(13.8, 5.4, 0.3, WALLC, 0, 2.7, -5.15)
+  wall(13.8, 5.4, 0.3, WALLC, 0, 2.7, 5.15)
+  wall(0.3, 5.4, 10.6, WALLC, 6.65, 2.7, 0)
+  // левая стена: проём двери z ∈ [-0.7, 1.5], высота 3.1 — без щелей над и рядом с дверью
+  wall(0.3, 5.4, 4.3, WALLC, -6.65, 2.7, -2.85)
+  wall(0.3, 5.4, 3.7, WALLC, -6.65, 2.7, 3.35)
+  wall(0.3, 2.3, 2.2, WALLC, -6.65, 4.25, 0.4)
+  box(0.36, 3.1, 0.2, 0x7a4a2c, -6.65, 1.55, -0.6, g)
+  box(0.36, 3.1, 0.2, 0x7a4a2c, -6.65, 1.55, 1.4, g)
+  box(0.36, 0.2, 2.4, 0x7a4a2c, -6.65, 3.2, 0.4, g)
+  // свет за дверью (больше проёма — с любого угла видно светлый двор, а не пустоту)
+  const out = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 3.9), new THREE.MeshBasicMaterial({ color: 0xcdeeff, side: THREE.DoubleSide }))
+  out.position.set(-7.1, 1.95, 0.4)
   out.rotation.y = Math.PI / 2
   g.add(out)
-  // круглое «совиное» окно на правой стене
-  const win = mesh(new THREE.CylinderGeometry(1.2, 1.2, 0.2, 20), 0xffe08a, 6.3, 3.6, -0.5, g, { emissive: 0xffc54a, ei: 1, plain: true })
+  // плинтус и карниз по периметру
+  for (const sz of [-1, 1]) {
+    box(13.4, 0.3, 0.14, 0x7a4a2c, 0, 0.15, sz * 4.93, g).castShadow = false
+    box(13.4, 0.3, 0.3, 0x7a4a2c, 0, 5.25, sz * 4.85, g).castShadow = false
+  }
+  for (const sx of [-1, 1]) {
+    box(0.14, 0.3, 9.8, 0x7a4a2c, sx * 6.43, 0.15, 0, g).castShadow = false
+    box(0.3, 0.3, 9.8, 0x7a4a2c, sx * 6.35, 5.25, 0, g).castShadow = false
+  }
+  // круглые «совиные» окна на правой и передней стенах
+  const win = mesh(new THREE.CylinderGeometry(1.2, 1.2, 0.2, 20), 0xffe08a, 6.4, 3.6, -0.5, g, { emissive: 0xffc54a, ei: 1, plain: true })
   win.rotation.z = Math.PI / 2
-  const wring = mesh(new THREE.CylinderGeometry(1.4, 1.4, 0.16, 20), 0x7a4a2c, 6.34, 3.6, -0.5, g)
+  const wring = mesh(new THREE.CylinderGeometry(1.4, 1.4, 0.16, 20), 0x7a4a2c, 6.44, 3.6, -0.5, g)
   wring.rotation.z = Math.PI / 2
+  const win2 = mesh(new THREE.CylinderGeometry(1.0, 1.0, 0.2, 20), 0xffe08a, -2.6, 3.4, 4.9, g, { emissive: 0xffc54a, ei: 1, plain: true })
+  win2.rotation.x = Math.PI / 2
+  const wring2 = mesh(new THREE.CylinderGeometry(1.2, 1.2, 0.16, 20), 0x7a4a2c, -2.6, 3.4, 4.94, g)
+  wring2.rotation.x = Math.PI / 2
+  // потолок: доски и балки, вид снизу
+  const ceil = new THREE.Mesh(new THREE.PlaneGeometry(13.4, 10.4).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ map: ceilingTexture(), side: THREE.DoubleSide }))
+  ceil.position.set(0, 5.4, 0)
+  ceil.userData.noMerge = true
+  g.add(ceil)
+  // крыша над потолком — плотная плита (снаружи комната тоже не «дырявая»)
+  wall(13.8, 0.3, 10.6, 0x7a4a2c, 0, 5.56, 0)
   // ковёр
   mesh(new THREE.CylinderGeometry(3.2, 3.2, 0.06, 28), 0xe05a8a, 0, 0.03, 0.2, g, { flat: true })
   mesh(new THREE.CylinderGeometry(2.4, 2.4, 0.07, 28), 0xffe9c4, 0, 0.035, 0.2, g, { flat: true })
@@ -240,12 +312,12 @@ function buildInterior() {
   for (let i = 0; i < 7; i++) box(1.5, 0.22, 0.7, 0x9a6a44, 4.7, 0.45 + i * 0.45, 3.6 - i * 0.7, g)
   box(3.0, 0.24, 3.2, 0x9a6a44, 5.0, 3.6, -2.7, g)
   box(0.1, 0.9, 3.2, 0x7a4a2c, 3.5, 4.1, -2.7, g)
-  // стол и подвесные лампы
+  // стол и подвесные лампы (шнуры уходят в потолок)
   box(2.0, 0.14, 1.1, 0x7a4a2c, -3.8, 1.0, 2.6, g)
   for (const sx of [-1, 1]) box(0.14, 1.0, 0.14, 0x5b3520, -3.8 + sx * 0.85, 0.5, 2.6, g)
   box(0.3, 0.3, 0.3, 0xff5fa8, -3.6, 1.24, 2.6, g)
   for (const lx of [-3.6, 3.4]) {
-    box(0.05, 1.3, 0.05, 0x3a2a60, lx, 4.7, 0.2, g)
+    box(0.05, 1.5, 0.05, 0x3a2a60, lx, 4.65, 0.2, g)
     box(0.46, 0.46, 0.46, 0xfff0a0, lx, 3.9, 0.2, g, { emissive: 0xffe070, ei: 1.3, plain: true })
   }
   // сова-часы
@@ -755,6 +827,7 @@ export function buildTrail(): World {
       setDoor: (v) => {
         houseDoor.rotation.y = -v * 1.8
       },
+      setSolid: (on) => fader.lock(house, on),
       box: houseBox,
     },
     interior: {

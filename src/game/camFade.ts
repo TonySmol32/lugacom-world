@@ -29,6 +29,8 @@ export interface FadeEntry {
   alpha: number
   min: number
   solid: boolean
+  /** удерживается непрозрачным (сюжетная сцена: дом не должен «растворяться») */
+  locked?: boolean
 }
 
 const MARGIN = 0.35
@@ -126,6 +128,15 @@ export class OccluderFader {
     this.entries.push({ root, shape, mats, alpha: 1, min: minAlpha, solid: true })
   }
 
+  /**
+   * Удерживать преграду непрозрачной (on = true), пока идёт сюжетная сцена, — например, дом Филина,
+   * в который герой заходит за тортом: камера стоит сбоку, но дом не должен становиться прозрачным.
+   * Плавно проявляется, если уже успел растаять.
+   */
+  lock(root: THREE.Object3D, on: boolean) {
+    for (const e of this.entries) if (e.root === root) e.locked = on
+  }
+
   /** Сразу вернуть всё в непрозрачное состояние */
   reset() {
     for (const e of this.entries) this.apply(e, 1)
@@ -150,9 +161,11 @@ export class OccluderFader {
     const kIn = 1 - Math.exp(-4.5 * dt)
     for (const e of this.entries) {
       let hit = 0
-      for (const t of targets) {
-        hit = Math.max(hit, occludes(e.shape, cam, t))
-        if (hit === 2) break
+      if (!e.locked) {
+        for (const t of targets) {
+          hit = Math.max(hit, occludes(e.shape, cam, t))
+          if (hit === 2) break
+        }
       }
       // камера внутри кроны / здания — почти полностью растворяем, чтобы не закрывать экран
       const goal = hit === 2 ? e.min * 0.3 : hit === 1 ? e.min : 1

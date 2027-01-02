@@ -16,15 +16,17 @@ export interface SaveData {
   cake: boolean
   /** портал утащил всех жителей в небо (катсцена после тропы Филина уже показана): площадь пуста */
   abducted: boolean
-  /** Филин уже рассказал про магавирус */
+  /** Филин уже рассказал про мегавирус */
   owlTold: boolean
+  /** Лугаком уже побывал в Зелёной сети (первый мир, открытый через компьютер на ярмарке) */
+  greenNet: boolean
   /** уведомление «Ящик разбит!» уже показывали (показываем только в самый первый раз) */
   crateHint: boolean
 }
 
 const KEY = 'lugacom-world-save'
 
-export const freshSave = (): SaveData => ({ v: 1, packets: 0, tutorialDone: false, quest: 0, keys: 0, cake: false, abducted: false, owlTold: false, crateHint: false })
+export const freshSave = (): SaveData => ({ v: 1, packets: 0, tutorialDone: false, quest: 0, keys: 0, cake: false, abducted: false, owlTold: false, greenNet: false, crateHint: false })
 
 export function loadSave(): SaveData {
   try {
@@ -40,6 +42,7 @@ export function loadSave(): SaveData {
       cake: !!d.cake,
       abducted: !!d.abducted,
       owlTold: !!d.owlTold,
+      greenNet: !!d.greenNet,
       crateHint: !!d.crateHint,
     }
   } catch {

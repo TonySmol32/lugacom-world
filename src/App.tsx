@@ -8,6 +8,8 @@ import { exitFullscreen, isTouchDevice, useFullscreen } from './ui/fullscreen'
 import { MainMenu } from './ui/MainMenu'
 import type { NavDir } from './ui/nav'
 import { PacketCounter } from './ui/PacketCounter'
+import { WorldSelect } from './ui/WorldSelect'
+import type { WorldId } from './game/worlds'
 
 function VibeIcon({ off }: { off: boolean }) {
   return (
@@ -456,6 +458,8 @@ export default function App() {
   const cardTimer = useRef<number | null>(null)
   const lastPackets = useRef(-1)
   const navRef = useRef<((d: NavDir) => void) | null>(null)
+  const worldNavRef = useRef<((d: NavDir) => void) | null>(null)
+  const [worldOpen, setWorldOpen] = useState(false)
   const busy = useRef(false)
   const settingsRef = useRef(settings)
 
@@ -509,7 +513,12 @@ export default function App() {
         setInputMode(m)
         setPadStyle(st)
       },
-      onMenuNav: (n) => navRef.current?.(n),
+      // окно «Выбор мира» (компьютер на ярмарке) забирает команды геймпада себе, пока открыто
+      onMenuNav: (n) => (worldNavRef.current ?? navRef.current)?.(n),
+      onWorldSelect: (open) => {
+        if (!open) worldNavRef.current = null
+        setWorldOpen(open)
+      },
       onToast: (msg, ms = 3000) => {
         setToast({ msg, id: Date.now() })
         if (toastTimer.current) window.clearTimeout(toastTimer.current)
@@ -616,7 +625,9 @@ export default function App() {
   }
 
   const vibe = settings.vibration
+  // на ярмарке и в Зелёной сети нет полосы прогресса — это хабы / глобальная локация
   const inFair = progress.level === 'fair'
+  const inGreen = progress.level === 'greennet'
   const hudBtn =
     'game-font flex h-11 w-11 items-center justify-center rounded-full border-4 border-[#1d1458] bg-[#2b2090]/85 text-xl text-white shadow-lg hover:brightness-125 active:scale-90'
   const key = 'text-[#ffd93b]'
@@ -701,14 +712,16 @@ export default function App() {
               <div className="mt-2 w-[150px] sm:w-[240px]">
                 <div className="flex items-center justify-between text-xs text-white/90 outlined">
                   <span>{progress.levelName}</span>
-                  {!inFair && <span>{progress.pct}%</span>}
+                  {!inFair && !inGreen && <span>{progress.pct}%</span>}
                 </div>
-                {!inFair ? (
+                {!inFair && !inGreen ? (
                   <div className="mt-0.5 h-3 overflow-hidden rounded-full border-[3px] border-[#1d1458] bg-black/35">
                     <div className="h-full rounded-full bg-gradient-to-r from-[#1d4be8] to-[#19d6a0] transition-[width] duration-300" style={{ width: `${progress.pct}%` }} />
                   </div>
                 ) : (
-                  <div className="mt-0.5 text-[11px] text-[#ffe14a] outlined">{progress.empty ? 'площадь опустела… где все?' : 'лавки закрыты — скоро открытие'}</div>
+                  <div className="mt-0.5 text-[11px] text-[#ffe14a] outlined">
+                    {inGreen ? 'глобальная локация — скоро здесь первый большой уровень' : progress.empty ? 'площадь опустела… где все?' : 'лавки закрыты — скоро открытие'}
+                  </div>
                 )}
               </div>
               {objective && (
@@ -760,7 +773,7 @@ export default function App() {
             </div>
           )}
 
-          {!touch && !dialog && !cutscene && (
+          {!touch && !dialog && !cutscene && !worldOpen && (
             <div className="pointer-events-none absolute bottom-3 left-3 hidden rounded-2xl bg-black/35 px-4 py-2 text-[13px] leading-relaxed text-white/90 md:block">
               {pad ? (
                 <>
@@ -816,9 +829,9 @@ export default function App() {
             </div>
           )}
 
-          {!dialog && !cutscene && <MarkerLayer store={markerStore} />}
+          {!dialog && !cutscene && !worldOpen && <MarkerLayer store={markerStore} />}
 
-          {prompt && !dialog && !touch && (
+          {prompt && !dialog && !touch && !worldOpen && (
             <button
               onClick={() => gameRef.current?.interact()}
               className="anim-pop absolute bottom-[22%] left-1/2 flex -translate-x-1/2 items-center gap-3 rounded-full border-4 border-[#1d1458] bg-white px-5 py-2 text-lg text-[#2b2090] shadow-xl hover:scale-105 sm:text-xl"
@@ -828,7 +841,7 @@ export default function App() {
               {prompt.kind === 'use' ? `💻 ${prompt.text}` : `Поговорить: ${prompt.text}`}
             </button>
           )}
-          {prompt && !dialog && touch && (
+          {prompt && !dialog && touch && !worldOpen && (
             <div
               className="anim-pop pointer-events-none absolute left-1/2 z-10 -translate-x-1/2 rounded-full border-4 border-[#1d1458] bg-white px-4 py-1 text-sm text-[#2b2090] shadow-xl"
               style={{ transform: 'translateX(-50%)', bottom: 'max(14px, calc(env(safe-area-inset-bottom) + 10px))' }}
@@ -839,7 +852,19 @@ export default function App() {
 
           <DialogView store={dialogStore} cutscene={cutscene} touch={touch} pad={pad} L={L} onAdvance={() => gameRef.current?.interact()} />
 
-          {touch && game && !dialog && !cutscene && <TouchControls game={game} prompt={prompt} />}
+          {touch && game && !dialog && !cutscene && !worldOpen && <TouchControls game={game} prompt={prompt} />}
+
+          {/* ---------- окно «Выбор мира» (компьютер на ярмарке) ---------- */}
+          {worldOpen && (
+            <WorldSelect
+              navRef={worldNavRef}
+              touch={touch}
+              pad={pad}
+              L={L}
+              onClose={() => gameRef.current?.closeWorldSelect()}
+              onPick={(id: WorldId) => gameRef.current?.chooseWorld(id)}
+            />
+          )}
         </>
       )}
 

@@ -39,7 +39,8 @@ export interface QuestCtx {
 
 export interface QuestApi {
   /** stage: 0 — квест не начат, 1 — идёт, 2 — путь домой открыт (компьютер); mask — собранные ключи (бит на ключ) */
-  sync(stage: number, mask: number, cake?: boolean): void
+  /** cake — площадь опустела (после похищения); worlds — Филин всё рассказал: компьютер теперь «Выбор мира» */
+  sync(stage: number, mask: number, cake?: boolean, worlds?: boolean): void
   /** подобрать ключи рядом с игроком; возвращает номера подобранных */
   collect(p: THREE.Vector3): number[]
   /** разбит ящик с ключом: ключ вылетает из него */

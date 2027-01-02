@@ -116,7 +116,8 @@ export interface Collider {
   mob?: unknown
 }
 
-export type LevelId = 'forest' | 'fair' | 'trail'
+/** 'greennet' — Зелёная сеть: глобальная локация (пока заглушка, см. greenNet.ts) */
+export type LevelId = 'forest' | 'fair' | 'trail' | 'greennet'
 
 export interface CrateHit {
   x: number
@@ -170,7 +171,7 @@ export interface World {
   fader?: OccluderFader
   /** квест Филина (только ярмарка) */
   quest?: QuestApi
-  /** площадь опустела (после тропы Филина): палатки и лавки исчезают (только ярмарка) */
+  /** площадь опустела (после тропы Филина): палатки и лавки СТОЯТ на месте, пропадают только названия на вывесках (только ярмарка) */
   setEmpty?: (on: boolean) => void
   /** спрятать / показать пакеты данных (на время катсцен) */
   showPackets?: (on: boolean) => void
