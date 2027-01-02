@@ -516,6 +516,7 @@ export interface OptimizeStats {
 export function optimizeWorld(world: World): OptimizeStats {
   const t0 = performance.now()
   const group = world.group
+  const chunk = world.mergeChunk ?? CHUNK
   group.updateMatrixWorld(true)
   let total = 0
   group.traverse((o) => {
@@ -609,7 +610,7 @@ export function optimizeWorld(world: World): OptimizeStats {
     const geo = mesh.geometry
     if (!geo.boundingSphere) geo.computeBoundingSphere()
     _sph.copy(geo.boundingSphere!).applyMatrix4(mesh.matrixWorld)
-    it.cell = _sph.radius > BIG_R ? `B${Math.floor(_sph.center.x / 128)},${Math.floor(_sph.center.z / 128)}` : `${Math.floor(_sph.center.x / CHUNK)},${Math.floor(_sph.center.z / CHUNK)}`
+    it.cell = _sph.radius > BIG_R ? `B${Math.floor(_sph.center.x / 128)},${Math.floor(_sph.center.z / 128)}` : `${Math.floor(_sph.center.x / chunk)},${Math.floor(_sph.center.z / chunk)}`
     items.push(it)
   })
   mergeItems(items, group, (it) => (it.bake ? uberMaterial(it.bake) : it.material))

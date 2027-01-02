@@ -502,7 +502,7 @@ export class Game {
   private resetCamera() {
     const free = this.world.freeCam
     // на ярмарке камера встаёт за спину герою: в начале он смотрит на компьютер, с которого прибыл
-    this.camYaw = free ? this.facing + Math.PI : this.world.camYawAt ? this.world.camYawAt(0) : 1
+    this.camYaw = free ? this.facing + Math.PI : this.world.camYawAt ? this.world.camYawAt(-this.pos.z, this.pos.x, this.pos.z) : 1
     this.camOff = free ? this.camYaw : 0
     this.camPitch = free ? 0.4 : 0.36
     this.camDistTarget = free ? 9.4 : 8.8
@@ -1400,7 +1400,9 @@ export class Game {
         : this.level === 'trail'
           ? this.tr?.houseDone
             ? 100
-            : Math.floor((clamp(-this.pos.z, 0, TRAIL_END) / TRAIL_END) * 100)
+            : this.world.progress
+              ? Math.floor(this.world.progress(this.pos.x, this.pos.z) * 100)
+              : Math.floor((clamp(-this.pos.z, 0, TRAIL_END) / TRAIL_END) * 100)
           : 0
     if (!force && pct === this.lastPct && !this._bitsDirty) return
     this._bitsDirty = false
@@ -2783,7 +2785,9 @@ export class Game {
         this.cutAnim.alarmed = false
         // камера поднимается и показывает гору с дорожкой из платформ
         const P = this.pos
-        this.camShot(P.x - 4.6, P.y + 2.4, P.z + 9, P.x + 1, P.y + 20, P.z - 75, 1.1, 1.3)
+        const D = this.world.trail!.dirAt(P)
+        // камера уходит за спину и чуть вбок, поднимается и смотрит вдоль тропы — на гору с дорожкой из платформ
+        this.camShot(P.x - D.x * 9 + D.z * 4.6, P.y + 2.4, P.z - D.z * 9 - D.x * 4.6, P.x + D.x * 75 - D.z, P.y + 20, P.z + D.z * 75 + D.x, 1.1, 1.3)
         this.after(3.0, () => (this.quakeTarget = 0))
         this.after(4.4, () => this.endQuakeScene())
       }),
@@ -3130,7 +3134,7 @@ export class Game {
       this.camIdle += dt
       if (!free && this.camPointer === null && this.camIdle > (this.locked ? 2.6 : 1.2)) this.camOff *= Math.exp(-1.8 * dt)
       let target = this.camOff
-      if (!free) target += this.world.camYawAt ? this.world.camYawAt(-this.pos.z) : pathYaw(clamp(-this.pos.z, -8, 240) + 4)
+      if (!free) target += this.world.camYawAt ? this.world.camYawAt(-this.pos.z, this.pos.x, this.pos.z) : pathYaw(clamp(-this.pos.z, -8, 240) + 4)
       let kYaw = 7
       if (free && this.dlgNpc) {
         // разговор: камера встаёт сбоку, чтобы в кадре были оба собеседника

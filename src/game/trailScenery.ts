@@ -1,7 +1,11 @@
 import * as THREE from 'three'
-import { box, mat, mesh } from './materials'
+import { box, mesh } from './materials'
 import { taperGeo } from './pixel'
 import { glowTexture } from './packets'
+import { canvasTexture } from './level'
+import { TRAIL_WATER_Y } from './trailTerrain'
+
+const GLADE_S0_LOCAL = 190
 
 // =====================================================================
 //  Декорации «Тропы Филина»: скальные платформы-столбы, лес по склонам ущелья,
@@ -15,8 +19,6 @@ export interface ScenCtx {
   updaters: Upd[]
   rand: () => number
   terrain: (x: number, z: number) => number
-  /** ось тропы по x в зависимости от s */
-  cx: (s: number) => number
 }
 
 const ROCK = [0x8f89ab, 0x7e7899, 0xa39cbb, 0x6f6a8c, 0xa8977f, 0x8a7d6e]
@@ -136,153 +138,53 @@ export function buildRockBody(rand: () => number, o: RockOpts): THREE.Group {
   return g
 }
 
-// ------------------------------------------------------------------ лес по склонам и полки на стенах
-export function buildWallForest(ctx: ScenCtx, s0: number, s1: number, wallTop: (s: number) => number) {
-  const { group, rand, terrain, cx } = ctx
-  const X = (s: number, lat: number) => cx(s) + lat
-
-  // --- деревья на склонах
-  interface Spot {
-    x: number
-    y: number
-    z: number
-    sc: number
-    col: number
-    pine: boolean
-  }
-  const spots: Spot[] = []
-  for (let s = s0; s < s1; s += 3.0 + rand() * 1.8) {
-    for (const side of [-1, 1]) {
-      for (let row = 0; row < 6; row++) {
-        const ss = s + rand() * 2.4
-        const lat = side * (11.4 + row * 3.4 + rand() * 1.8)
-        const x = X(ss, lat)
-        const z = -ss
-        const y = terrain(x, z)
-        if (y < 2.5) continue
-        const far = row >= 3
-        const sc = (far ? 1.3 : 0.9) + rand() * 0.7
-        const pine = rand() < 0.38
-        const col = pine ? PINE[Math.floor(rand() * PINE.length)] : rand() < 0.2 ? ACCENT[Math.floor(rand() * ACCENT.length)] : GREENS[Math.floor(rand() * GREENS.length)]
-        spots.push({ x, y, z, sc, col, pine })
-      }
-    }
-  }
-  const broad = spots.filter((p) => !p.pine)
-  const pines = spots.filter((p) => p.pine)
-  const o = new THREE.Object3D()
-  const tc = new THREE.Color()
-  const trunks = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.42, 0.7, 1, 7), mat(0x7a4a2c), spots.length)
-  const blobs = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), mat(0xffffff, { flat: true, emissive: 0x335544, ei: 0.35 }), Math.max(1, broad.length * 3))
-  const cones = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 7), mat(0xffffff, { flat: true, emissive: 0x114433, ei: 0.3 }), Math.max(1, pines.length * 3))
-  let ti = 0
-  broad.forEach((t, i) => {
-    const th = 3.2 * t.sc
-    o.rotation.set(0, 0, 0)
-    o.position.set(t.x, t.y + th / 2 - 0.3, t.z)
-    o.scale.set(t.sc, th, t.sc)
-    o.updateMatrix()
-    trunks.setMatrixAt(ti++, o.matrix)
-    const base = t.y + th + 0.2
-    const parts: [number, number, number, number, number][] = [
-      [0, 0.8 * t.sc, 0, 2.2 * t.sc, 1.8 * t.sc],
-      [0.4 * t.sc, 2.2 * t.sc, -0.2 * t.sc, 1.4 * t.sc, 1.2 * t.sc],
-      [-1.3 * t.sc, 0.5 * t.sc, 0.5 * t.sc, 1.3 * t.sc, 1.0 * t.sc],
-    ]
-    parts.forEach((p, k) => {
-      o.position.set(t.x + p[0], base + p[1], t.z + p[2])
-      o.scale.set(p[3], p[4], p[3])
-      o.rotation.set(0, rand() * 3, 0)
-      o.updateMatrix()
-      blobs.setMatrixAt(i * 3 + k, o.matrix)
-      blobs.setColorAt(i * 3 + k, tc.setHex(t.col).offsetHSL(0, 0, (rand() - 0.5) * 0.06))
-    })
-  })
-  pines.forEach((t, i) => {
-    const h = 1.7 * t.sc
-    o.rotation.set(0, 0, 0)
-    o.position.set(t.x, t.y + h / 2 - 0.3, t.z)
-    o.scale.set(0.8 * t.sc, h, 0.8 * t.sc)
-    o.updateMatrix()
-    trunks.setMatrixAt(ti++, o.matrix)
-    ;[2.0, 1.55, 1.1].forEach((rad, k) => {
-      o.position.set(t.x, t.y + h + (0.6 + k * 1.5) * t.sc, t.z)
-      o.scale.set(rad * t.sc, 2.4 * t.sc, rad * t.sc)
-      o.rotation.set(0, rand() * 3, 0)
-      o.updateMatrix()
-      cones.setMatrixAt(i * 3 + k, o.matrix)
-      cones.setColorAt(i * 3 + k, tc.setHex(t.col).offsetHSL(0, 0, k * 0.03 + (rand() - 0.5) * 0.04))
-    })
-  })
-  trunks.count = ti
-  blobs.count = broad.length * 3
-  cones.count = pines.length * 3
-  trunks.castShadow = blobs.castShadow = cones.castShadow = true
-  group.add(trunks, blobs, cones)
-
-  // --- полки-садики, вросшие в стены: кусты, деревца, кристаллы, лианы
-  const wallLat = (s: number, side: number, h: number) => {
-    for (let al = 6.4; al < 24; al += 0.12) if (terrain(X(s, side * al), -s) >= h) return al
-    return -1
-  }
+// ------------------------------------------------------------------ парящие островки
+/**
+ * Маленькие парящие острова с деревцами и кустами: висят по бокам подъёма и над озером.
+ * Это обычные меши — оптимизатор склеивает их в крупные куски по чанкам.
+ */
+export function buildIslets(ctx: ScenCtx, spots: { x: number; y: number; z: number; w: number }[]) {
+  const { group, rand } = ctx
   const bushGeo = new THREE.IcosahedronGeometry(1, 0)
-  let k = 0
-  for (let s = s0 + 3; s < s1 - 3; s += 6 + rand() * 4) {
-    const first = k++ % 2 ? 1 : -1
-    for (const sd of rand() < 0.55 ? [first] : [first, -first]) {
-      const top = wallTop(s)
-      const h = 3 + rand() * Math.max(2, top * 0.8 - 3)
-      const al = wallLat(s, sd, h)
-      if (al < 0) continue
-      const sx = X(s, sd * (al - 0.35))
-      const sz = -s
-      const g = new THREE.Group()
-      g.position.set(sx, h, sz)
-      const w = 3.0 + rand() * 1.6
-      const d = 2.2 + rand() * 1.3
-      box(w + 0.2, 0.3, d + 0.2, 0x5aab4a, 0, -0.15, 0, g)
-      const under = mesh(taperGeo(w, 1.7, d, { bottom: 0.45, bottomZ: 0.5 }), ROCK[Math.floor(rand() * ROCK.length)], 0, -1.15, 0, g, { flat: true })
-      under.rotation.y = (rand() - 0.5) * 0.4
-      // кусты
-      const nb = 2 + Math.floor(rand() * 3)
-      for (let b = 0; b < nb; b++) {
-        const sc = 0.55 + rand() * 0.6
-        const bm = mesh(bushGeo, GREENS[Math.floor(rand() * GREENS.length)], (rand() - 0.5) * (w - 0.8), sc * 0.55, (rand() - 0.5) * (d - 0.6), g, { flat: true })
-        bm.scale.set(sc * 1.1, sc * 0.8, sc)
-        bm.rotation.y = rand() * 3
-      }
-      // деревце
-      if (rand() < 0.5) {
-        const tx = (rand() - 0.5) * (w - 1.2)
-        const tz = (rand() - 0.5) * (d - 1.2)
-        mesh(new THREE.CylinderGeometry(0.16, 0.24, 1.7, 6), 0x7a4a2c, tx, 0.85, tz, g)
-        const col = rand() < 0.35 ? ACCENT[Math.floor(rand() * ACCENT.length)] : GREENS[Math.floor(rand() * GREENS.length)]
-        const cr = mesh(bushGeo, col, tx, 2.15, tz, g, { flat: true, emissive: 0x335544, ei: 0.35 })
-        cr.scale.set(1.1, 0.95, 1.1)
-      }
-      // кристаллы данных
-      if (rand() < 0.5) {
-        const cxp = (rand() - 0.5) * (w - 0.8)
-        for (let c = 0; c < 3; c++) {
-          const cr = mesh(new THREE.OctahedronGeometry(0.18, 0), c % 2 ? 0x59ffa0 : 0x59e0ff, cxp + (c - 1) * 0.22, 0.32 + (c === 1 ? 0.12 : 0), d * 0.2 + (rand() - 0.5) * 0.2, g, { emissive: 0x2aa8ff, ei: 0.9, plain: true })
-          cr.scale.y = 2.2
-          cr.castShadow = false
-        }
-      }
-      // лианы с передней (обращённой к тропе) кромки
-      const nv = 3 + Math.floor(rand() * 3)
-      for (let v = 0; v < nv; v++) {
-        const len = 1 + rand() * 3
-        const vx = -sd * (w / 2) + (rand() - 0.5) * 0.4
-        const vz = (rand() - 0.5) * d
-        const col = VINE[Math.floor(rand() * VINE.length)]
-        box(0.07, len, 0.07, col, vx, -0.3 - len / 2, vz, g, { plain: true }).castShadow = false
-        const lf = mesh(bushGeo, col, vx, -0.3 - len, vz, g, { flat: true })
-        lf.scale.set(0.16, 0.13, 0.16)
-        lf.castShadow = false
-      }
-      group.add(g)
+  for (const sp of spots) {
+    const g = buildRockBody(rand, { w: sp.w, down: sp.w * 1.3 + 2.5, round: true, end: 0.3 })
+    g.position.set(sp.x, sp.y, sp.z)
+    g.rotation.y = rand() * 6.28
+    const r = sp.w / 2
+    const nb = 2 + Math.floor(rand() * 3)
+    for (let b = 0; b < nb; b++) {
+      const a = rand() * 6.28
+      const rr = rand() * r * 0.7
+      const k = 0.4 + rand() * 0.45
+      const bm = mesh(bushGeo, GREENS[Math.floor(rand() * GREENS.length)], Math.cos(a) * rr, k * 0.5, Math.sin(a) * rr, g, { flat: true })
+      bm.scale.set(k * 1.2, k * 0.8, k)
+      bm.rotation.y = rand() * 3
     }
+    const roll = rand()
+    if (sp.w > 3.2 && roll < 0.7) {
+      const tx = (rand() - 0.5) * r * 0.6
+      const tz = (rand() - 0.5) * r * 0.6
+      const big = Math.min(1.5, 0.7 + sp.w * 0.12)
+      if (roll < 0.4) {
+        mesh(new THREE.CylinderGeometry(0.16 * big, 0.26 * big, 1.9 * big, 6), 0x7a4a2c, tx, 0.95 * big, tz, g)
+        const col = rand() < 0.35 ? ACCENT[Math.floor(rand() * ACCENT.length)] : GREENS[Math.floor(rand() * GREENS.length)]
+        const c1 = mesh(bushGeo, col, tx, 2.5 * big, tz, g, { flat: true, emissive: 0x335544, ei: 0.35 })
+        c1.scale.set(1.3 * big, 1.05 * big, 1.3 * big)
+        const c2 = mesh(bushGeo, col, tx + 0.5 * big, 3.3 * big, tz, g, { flat: true, emissive: 0x335544, ei: 0.35 })
+        c2.scale.set(0.85 * big, 0.75 * big, 0.85 * big)
+      } else {
+        mesh(new THREE.CylinderGeometry(0.12 * big, 0.2 * big, 1.2 * big, 5), 0x6b4423, tx, 0.6 * big, tz, g)
+        ;[1.2, 0.9, 0.6].forEach((rad, i) => mesh(new THREE.ConeGeometry(rad * big, 1.5 * big, 7), PINE[i % 3], tx, (1.5 + i * 0.95) * big, tz, g, { flat: true, emissive: 0x114433, ei: 0.3 }))
+      }
+    }
+    // россыпь цветов
+    for (let f = 0; f < 3; f++) {
+      const a = rand() * 6.28
+      const rr = r * (0.3 + rand() * 0.55)
+      const fl = mesh(new THREE.OctahedronGeometry(0.12, 0), FLOWER[Math.floor(rand() * FLOWER.length)], Math.cos(a) * rr, 0.3, Math.sin(a) * rr, g, { plain: true })
+      fl.castShadow = false
+    }
+    group.add(g)
   }
 }
 
@@ -391,5 +293,81 @@ export function buildButterflies(ctx: ScenCtx, spots: { x: number; y: number; z:
       im.setMatrixAt(i * 2 + 1, body.clone().multiply(wm))
     }
     im.instanceMatrix.needsUpdate = true
+  })
+}
+
+// ------------------------------------------------------------------ водопад
+/**
+ * Ручей по лужайке, падающий с обрыва: одна лента по профилю рельефа с бегущей текстурой,
+ * пара светящихся «брызг» и заводь у подножия. Один draw call на ленту — почти бесплатно.
+ * z0 — начало ручья на плато, z1 — подножие обрыва (оба отрицательные: z = -s).
+ */
+export function buildWaterfall(ctx: ScenCtx, x: number, z0: number, z1: number, width: number) {
+  const { group, updaters, terrain } = ctx
+  const tex = canvasTexture(64, 128, (c) => {
+    const g = c.createLinearGradient(0, 0, 64, 0)
+    g.addColorStop(0, '#7fdcff')
+    g.addColorStop(0.5, '#c8f4ff')
+    g.addColorStop(1, '#7fdcff')
+    c.fillStyle = g
+    c.fillRect(0, 0, 64, 128)
+    for (let i = 0; i < 34; i++) {
+      c.fillStyle = `rgba(255,255,255,${0.35 + Math.random() * 0.5})`
+      const w = 1 + Math.random() * 3
+      c.fillRect(Math.random() * 64, Math.random() * 128, w, 10 + Math.random() * 40)
+    }
+  })
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping
+  const N = 40
+  const pos: number[] = []
+  const uv: number[] = []
+  const idx: number[] = []
+  let run = 0
+  let prev: [number, number, number] | null = null
+  for (let k = 0; k <= N; k++) {
+    const z = z0 + (z1 - z0) * (k / N)
+    const onCliff = z > -GLADE_S0_LOCAL + 0.2
+    const y = terrain(x, z) + (onCliff ? 0.35 : 0.07)
+    const zz = z + (onCliff ? 0.6 : 0)
+    if (prev) run += Math.hypot(y - prev[1], zz - prev[2])
+    prev = [x, y, zz]
+    pos.push(x - width / 2, y, zz, x + width / 2, y, zz)
+    uv.push(0, run / 5, 1, run / 5)
+    if (k > 0) {
+      const a = (k - 1) * 2
+      idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3)
+    }
+  }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
+  geo.setIndex(idx)
+  geo.computeBoundingSphere()
+  const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.88, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }))
+  m.castShadow = false
+  m.receiveShadow = false
+  m.userData.noMerge = true
+  group.add(m)
+  // заводь и брызги у подножия
+  const by = Math.max(terrain(x, z1), TRAIL_WATER_Y) + 0.06
+  const pool = new THREE.Mesh(new THREE.CircleGeometry(3.4, 20).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xbff4ff, transparent: true, opacity: 0.55, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }))
+  pool.position.set(x, by, z1 + 1.2)
+  pool.userData.noMerge = true
+  group.add(pool)
+  const mist: THREE.Sprite[] = []
+  for (let i = 0; i < 3; i++) {
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: 0xe8fbff, transparent: true, opacity: 0.5, depthWrite: false, blending: THREE.AdditiveBlending }))
+    sp.position.set(x + (i - 1) * 1.1, by + 0.9 + i * 0.3, z1 + 0.7)
+    sp.scale.setScalar(4.2)
+    group.add(sp)
+    mist.push(sp)
+  }
+  updaters.push((t) => {
+    tex.offset.y = -t * 0.85
+    mist.forEach((sp, i) => {
+      const k = 0.5 + 0.5 * Math.sin(t * 1.7 + i * 2.1)
+      ;(sp.material as THREE.SpriteMaterial).opacity = 0.3 + 0.3 * k
+      sp.scale.setScalar(3.6 + k * 1.6)
+    })
   })
 }
