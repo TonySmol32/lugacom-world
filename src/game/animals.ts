@@ -2,7 +2,7 @@ import * as THREE from 'three'
 import { box, mesh } from './materials'
 import { optimizeRig } from './optimize'
 
-export type Kind = 'fox' | 'owl' | 'frog' | 'rabbit' | 'bear' | 'cat' | 'dog' | 'mouse'
+export type Kind = 'fox' | 'owl' | 'frog' | 'rabbit' | 'bear' | 'cat' | 'dog' | 'mouse' | 'hedgehog'
 
 /** Одежда и перекраска: зверушки с одинаковым видом выглядят по-разному */
 export interface Outfit {
@@ -102,6 +102,13 @@ const SPECS: Record<Kind, Spec> = {
     headW: 0.84, headH: 0.68, headD: 0.72, torsoW: 0.5, torsoH: 0.48, legH: 0.34,
     ears: 'big', earCol: 0xb9bdd0, earIn: 0xffa8c8, tail: 'long', tailCol: 0xffb0c8, tailTip: 0xff8fb0,
     eyes: 'normal', muzzle: { col: 0xffe6ee, w: 0.24, h: 0.18, d: 0.22 }, nose: 0xff6f9a,
+  },
+  // Ёж: колючая спина (см. блок «колючки» ниже), вытянутая мордочка с тёмным носом
+  hedgehog: {
+    body: 0xb98d5f, belly: 0xffe9d0, dark: 0x4a3322, scale: 1.0,
+    headW: 0.82, headH: 0.64, headD: 0.8, torsoW: 0.74, torsoH: 0.6, legH: 0.32,
+    ears: 'round', earCol: 0xb98d5f, earIn: 0xffc9a8, tail: 'none',
+    eyes: 'normal', muzzle: { col: 0xffe9d0, w: 0.36, h: 0.24, d: 0.46 }, nose: 0x1a1008,
   },
 }
 
@@ -292,6 +299,27 @@ export function createAnimal(kind: Kind, o: Outfit = {}): AnimalRig {
       const e = mesh(new THREE.ConeGeometry(0.15, 0.36, 4), s.earCol!, sx * 0.36, eH + 0.14, -0.04, head)
       e.rotation.y = Math.PI / 4
       e.rotation.z = -sx * 0.4
+    }
+  }
+
+  // колючки ежа: густая «шуба» на спине и затылке
+  if (kind === 'hedgehog') {
+    const spikeCols = [0x5a3d26, 0x7a5636, 0x3f2a1a, 0x6b4a2e]
+    const spikeGeo = new THREE.ConeGeometry(0.1, 0.46, 4)
+    for (let iy = 0; iy < 5; iy++) {
+      for (let ix = 0; ix < 6; ix++) {
+        const x = (ix - 2.5) * 0.15 + (iy % 2) * 0.05
+        const y = s.legH + 0.04 + iy * 0.135
+        const sp = mesh(spikeGeo, spikeCols[(ix + iy) % spikeCols.length], x, y, -0.27 - iy * 0.015, body)
+        sp.rotation.x = -1.32 + iy * 0.16
+        sp.rotation.z = (ix - 2.5) * -0.07
+        sp.rotation.y = ix * 0.9
+      }
+    }
+    for (let ix = 0; ix < 5; ix++) {
+      const sp = mesh(spikeGeo, spikeCols[ix % spikeCols.length], (ix - 2) * 0.15, s.headH / 2 - 0.03, -0.26, head)
+      sp.rotation.x = -0.95
+      sp.rotation.z = (ix - 2) * -0.1
     }
   }
 

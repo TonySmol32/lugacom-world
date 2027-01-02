@@ -19,7 +19,7 @@ import { TRAIL_WATER_Y, fbm, terrainFrom, vnoise } from './trailTerrain'
 
 type Upd = (t: number, dt: number, focus: THREE.Vector3) => void
 
-function scatterMat(emissive: number, ei: number): THREE.MeshLambertMaterial {
+export function scatterMat(emissive: number, ei: number): THREE.MeshLambertMaterial {
   const m = new THREE.MeshLambertMaterial({ vertexColors: true, map: noiseTexture(), flatShading: true, emissive, emissiveIntensity: ei })
   m.onBeforeCompile = (sh) => {
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float aTint;').replace(
@@ -75,7 +75,7 @@ const join = (parts: THREE.BufferGeometry[]) => {
 const ico = new THREE.IcosahedronGeometry(1, 0)
 const TRUNK = 0x7a4a2c
 
-function broadLods(): THREE.BufferGeometry[] {
+export function broadLods(): THREE.BufferGeometry[] {
   const b = 3.4
   const trunk = (seg: number, _open: boolean) => part(new THREE.CylinderGeometry(0.3, 0.55, 3.6, seg, 1, true), TRUNK, 0, M(0, 1.7, 0))
   const blob = (x: number, y: number, z: number, r: number, h: number, br: number, ry: number) => part(ico, 0xffffff, 1, M(x, y, z, r, h, r, 0.2, ry, 0), br)
@@ -91,7 +91,7 @@ function broadLods(): THREE.BufferGeometry[] {
   return [l0, l1, l2]
 }
 
-function pineLods(): THREE.BufferGeometry[] {
+export function pineLods(): THREE.BufferGeometry[] {
   // конусы без днищ: снизу на них никто не смотрит, а треугольников втрое меньше
   const coneOpen = new THREE.ConeGeometry(1, 1, 7, 1, true)
   const tier = (r: number, h: number, y: number, br: number, ry: number, _open = true) => part(coneOpen, 0xffffff, 1, M(0, y, 0, r, h, r, 0, ry, 0), br)
@@ -102,17 +102,17 @@ function pineLods(): THREE.BufferGeometry[] {
   return [l0, l1, l2]
 }
 
-function bushLods(): THREE.BufferGeometry[] {
+export function bushLods(): THREE.BufferGeometry[] {
   const l0 = join([part(ico, 0xffffff, 1, M(-0.5, 0.42, 0.1, 0.75, 0.6, 0.7, 0, 0.4, 0), 0.95), part(ico, 0xffffff, 1, M(0.4, 0.58, -0.1, 0.9, 0.78, 0.85, 0, 1.4, 0), 1.1)])
   const l1 = join([part(ico, 0xffffff, 1, M(0, 0.6, 0, 1.3, 0.9, 1.2, 0, 0.4, 0), 1)])
   return [l0, l1]
 }
 
-function rockLods(): THREE.BufferGeometry[] {
+export function rockLods(): THREE.BufferGeometry[] {
   return [join([part(new THREE.DodecahedronGeometry(1, 0), 0xffffff, 1, M(0, 0.45, 0, 1, 0.66, 0.9, 0.2, 0.5, 0.1))])]
 }
 
-function flowerLods(): THREE.BufferGeometry[] {
+export function flowerLods(): THREE.BufferGeometry[] {
   return [
     join([
       part(new THREE.CylinderGeometry(0.03, 0.03, 0.4, 3, 1, true), 0x2e8a3a, 0, M(0, 0.2, 0)),
@@ -121,13 +121,13 @@ function flowerLods(): THREE.BufferGeometry[] {
   ]
 }
 
-function tuftLods(): THREE.BufferGeometry[] {
+export function tuftLods(): THREE.BufferGeometry[] {
   const blade = new THREE.ConeGeometry(0.085, 0.62, 3, 1, true)
   const bl = (x: number, z: number, h: number, lx: number, lz: number, br: number) => part(blade, 0xffffff, 1, M(x, 0.3 * h, z, 1, h, 1, lz, 0, -lx), br)
   return [join([bl(0, 0, 1, 0, 0, 1), bl(0.09, 0.03, 0.8, 0.35, 0.1, 0.88), bl(-0.08, -0.04, 0.9, -0.3, -0.2, 1.08)])]
 }
 
-function reedLods(): THREE.BufferGeometry[] {
+export function reedLods(): THREE.BufferGeometry[] {
   const blade = new THREE.ConeGeometry(0.05, 1.5, 3, 1, true)
   const parts: THREE.BufferGeometry[] = []
   const offs: [number, number, number, number][] = [[0, 0, 1.0, 0], [0.2, 0.1, 0.8, 0.22], [-0.18, 0.05, 0.9, -0.2], [0.05, -0.2, 0.7, 0.1]]
@@ -138,7 +138,7 @@ function reedLods(): THREE.BufferGeometry[] {
   return [join(parts)]
 }
 
-function lilyLods(): THREE.BufferGeometry[] {
+export function lilyLods(): THREE.BufferGeometry[] {
   const pad = new THREE.CircleGeometry(0.62, 9)
   pad.rotateX(-Math.PI / 2)
   const flower = new THREE.ConeGeometry(0.16, 0.3, 6)

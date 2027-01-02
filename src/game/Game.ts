@@ -5,12 +5,12 @@ import { CHECKPOINTS, FINISH_S, GOAL, HOUSE_DOOR, buildWorld, pathYaw, toWorld, 
 import { buildFair } from './fair'
 import { buildTrail, GLADE_Y, TRAIL_END } from './trail'
 import { PixelFx, raccoonCloud } from './pixelFx'
-import { VIRUS, VirusMob } from './virus'
+import { VIRUS, VirusMob, type ArenaBounds } from './virus'
 import { optimizeWorld } from './optimize'
 import { buildGreenNet } from './greenNet'
 import { isWorldUnlocked, type WorldId } from './worlds'
 import { Q, applyTier, qualityIsAuto, refineTier } from './quality'
-import { ABD_AFTER, ABD_HOME, ABD_SHOUTS, COMPUTER_TOAST, GREEN_ARRIVE, INTRO_LINES, NPCS, OWL_AGAIN, OWL_TRUTH, owlLines, TRAIL_CAKE_FOUND, TRAIL_CAKE_TAKEN, TRAIL_INTRO, TRAIL_MINIS, TRAIL_QUAKE, TRAIL_QUAKE2, TRAIL_SKY, type Line, type NpcDef, type OwlTag } from './dialogs'
+import { ABD_AFTER, ABD_HOME, ABD_SHOUTS, COMPUTER_TOAST, GREEN_ARRIVE, INTRO_LINES, KESH_AGAIN, NPCS, OWL_AGAIN, OWL_TRUTH, owlLines, TRAIL_CAKE_FOUND, TRAIL_CAKE_TAKEN, TRAIL_INTRO, TRAIL_MINIS, TRAIL_QUAKE, TRAIL_QUAKE2, TRAIL_SKY, type Line, type NpcDef, type OwlTag } from './dialogs'
 import { Particles } from './particles'
 import { PORTAL_TILT, PORTAL_Y, buildCakeProp, buildPortalFx, type PortalFx } from './abduction'
 import { rad } from './fairLayout'
@@ -215,6 +215,12 @@ const SUN_OFF = new THREE.Vector3(32, 52, 24)
 const SUN_L = SUN_OFF.clone().normalize()
 const SUN_RIGHT = new THREE.Vector3(0, 1, 0).cross(SUN_L).normalize()
 const SUN_UP = SUN_L.clone().cross(SUN_RIGHT).normalize()
+interface WildSlot {
+  spot: { x: number; y: number; z: number; zone: number }
+  mob: VirusMob | null
+  arena: ArenaBounds
+  dead: boolean
+}
 const STEP = 0.4
 /** длительность вращения-удара на земле, с */
 const SPIN_T = 0.5
@@ -434,6 +440,8 @@ export class Game {
   private quakeDust = 0
   private tr: TrailState | null = null
   private viruses: VirusMob[] = []
+  /** Зелёная сеть: здоровье героя, побеждённые вирусы и «гнёзда» (вирус создаётся, когда герой подходит близко) */
+  private wild: { hp: number; killed: number; slots: WildSlot[] } | null = null
   private giantT = 0
 
   // спринт
@@ -636,6 +644,7 @@ export class Game {
 
   private switchLevel(id: LevelId) {
     if (this.level === 'trail' && id !== 'trail') this.clearTrail()
+    if (this.level === 'greennet' && id !== 'greennet') this.clearWild()
     this.applyLevel(id)
     this.checkpoint = 0
     this.levelBits = 0
@@ -645,6 +654,7 @@ export class Game {
     this.placeAtSpawn(0)
     this.resetCamera()
     this.emitProgress(true)
+    if (id === 'greennet') this.initWild()
   }
 
   // ---------------------------------------------------------------- API
@@ -1737,6 +1747,7 @@ export class Game {
   private startDialog(n: NpcRuntime) {
     let lines = n.def.lines
     let tag: OwlTag | undefined
+    if (n.def.id === 'kesh' && this.save.keshTold) lines = KESH_AGAIN
     if (n.def.id === 'owl-boss') {
       if (this.save.abducted) {
         lines = this.save.owlTold ? OWL_AGAIN : OWL_TRUTH
@@ -1791,6 +1802,12 @@ export class Game {
     this.cb.onDialog(null)
     this.audio.star()
     if (tag) this.onOwlTalkEnd(tag)
+    if (n && n.def.id === 'kesh' && !this.save.keshTold) {
+      this.save.keshTold = true
+      writeSave(this.save)
+      this.setWildObjective()
+      this.after(0.6, () => this.cb.onToast('Цель: найти лягушку Пинг. Дорога на восток ведёт к Озеру Пикселей 🐸', 5200))
+    }
     if (n) {
       n.talked = true
       this.particles.burst(n.pos.x, n.pos.y + n.rig.height + 0.6, n.pos.z, 22, 4, [0xffe14a, 0xfff6a0, 0xffffff, 0xff9ad2], 0.2, 1.0, 4, -6)
@@ -1972,7 +1989,7 @@ export class Game {
           this.rig.root.visible = true
           this.squash = 0.6
           this.squashV = 0
-          this.hurtT = this.tr ? 1.2 : 0
+          this.hurtT = this.hpState() ? 1.2 : 0
           this.audio.star()
           this.haptics.checkpoint()
           this.particles.burst(this.pos.x, this.pos.y + 0.9, this.pos.z, 24, 4, [0x59e0ff, 0xffffff, 0x9fffd8], 0.16, 0.7, 3.5, -3)
@@ -1993,8 +2010,9 @@ export class Game {
 
   /** герой собрался на новом месте: в сюжетном уровне возвращаем здоровье, вирусы отдыхают */
   private onRespawnPlaced() {
-    if (!this.tr) return
-    this.tr.hp = 3
+    const st = this.hpState()
+    if (!st) return
+    st.hp = 3
     this.cb.onHearts?.({ hp: 3, max: 3 })
     for (const v of this.viruses) v.reset()
   }
@@ -2040,7 +2058,7 @@ export class Game {
     this.particles.burst(v.x, v.y + 0.8, v.z, 12, 4, [0xffffff, 0xff7ad9, 0xc97aff], 0.18, 0.5, 3, -6)
     this.haptics.pound()
     this.shake = Math.max(this.shake, killed ? 0.5 : 0.3)
-    if (killed) this.onVirusKilled()
+    if (killed) this.onVirusKilled(v)
   }
 
   private stepPlayer(dt: number) {
@@ -2411,6 +2429,13 @@ export class Game {
         label = 'Компьютер'
       }
     }
+    if (this.mode === 'play' && !this.cut && !this.seq && !this.teleporting && !this.dead && !this.dialog && this.level === 'greennet' && this.wild && !this.save.keshTold) {
+      const k = this.npcLists.greennet?.find((q) => q.def.id === 'kesh')
+      if (k) {
+        target = new THREE.Vector3(k.pos.x, k.pos.y + k.rig.height + 1.8, k.pos.z)
+        label = 'Ёж Кеш'
+      }
+    }
     const tr = this.tr
     if (this.mode === 'play' && !this.cut && !this.seq && !this.teleporting && !this.dead && this.level === 'trail' && tr && this.world.trail) {
       if (!tr.houseDone) {
@@ -2448,7 +2473,7 @@ export class Game {
     const y = Math.round((-ny * 0.5 + 0.5) * h)
     const angle = Math.round((Math.atan2(-ny * h, nx * w) * 180) / Math.PI)
     // рядом с целью маркер не нужен
-    if (dist < 6 && ((this.level === 'fair' && this.save.quest >= 2) || this.level === 'trail')) {
+    if (dist < 6 && ((this.level === 'fair' && this.save.quest >= 2) || this.level === 'trail' || this.level === 'greennet')) {
       if (this.markerKey !== '') {
         this.markerKey = ''
         this.cb.onMarker?.(null)
@@ -2616,10 +2641,9 @@ export class Game {
       const a = Math.random() * Math.PI * 2
       this.particles.emit(this.pos.x, this.pos.y + 0.2, this.pos.z, Math.cos(a) * 3, 2 + Math.random() * 4, Math.sin(a) * 3, 1, 0.16, i % 2 ? 0x59ffb0 : 0xffffff, -2)
     }
-    // TODO: ПЕРВЫЙ БОЛЬШОЙ УРОВЕНЬ — здесь, в Зелёной сети (глобальной локации), начнётся первый большой уровень.
-    //       Сейчас это заглушка: площадка с компьютером и вратами «скоро» (см. greenNet.ts).
-    if (first) this.after(1.9, () => this.say(GREEN_ARRIVE, () => this.cb.onToast('Здесь будет первый большой уровень — продолжение следует… 🌿', 4800)))
-    else this.after(3.2, () => this.cb.onToast('Зелёная сеть: здесь будет первый большой уровень — продолжение следует… 🌿', 4800))
+    // прибытие: первый раз — реплики героя, дальше — напоминание о цели (см. KESH_LINES в dialogs.ts)
+    if (first) this.after(1.9, () => this.say(GREEN_ARRIVE, () => this.cb.onToast('Подойди к Ежу Кешу у костра и нажми E — он расскажет, что здесь случилось', 5200)))
+    else this.after(3.2, () => this.cb.onToast(this.save.keshTold ? 'Найди лягушку Пинг: в последний раз её видели у Озера Пикселей 🐸' : 'Поговори с Ежом Кешем у костра', 4800))
   }
 
   /** компьютер Зелёной сети → обратно на ярмарку */
@@ -4041,10 +4065,101 @@ export class Game {
     }
   }
 
+  // ---------- Зелёная сеть: дикие вирусы
+  private initWild() {
+    const W = this.world.wild
+    if (!W) return
+    this.clearViruses()
+    this.wild = {
+      hp: 3,
+      killed: 0,
+      slots: W.viruses.map((spot) => ({
+        spot,
+        mob: null,
+        dead: false,
+        arena: { l0: spot.x - spot.zone, l1: spot.x + spot.zone, s0: -spot.z - spot.zone, s1: -spot.z + spot.zone },
+      })),
+    }
+    this.hurtT = 0
+    this.cb.onHearts?.({ hp: 3, max: 3 })
+    this.setWildObjective()
+  }
+
+  private clearWild() {
+    if (!this.wild) return
+    this.clearViruses()
+    this.wild = null
+    this.hurtT = 0
+    this.cb.onHearts?.(null)
+    this.cb.onObjective?.(null)
+  }
+
+  private setWildObjective() {
+    const w = this.wild
+    if (!w) return
+    const total = w.slots.length
+    if (!this.save.keshTold) {
+      this.cb.onObjective?.({ title: 'Поговори с Ёжом Кешем', hint: 'Он сидит у костра прямо у входа. Подойди и нажми E.' })
+    } else {
+      this.cb.onObjective?.({
+        title: `Найди лягушку Пинг · вирусов: ${w.killed}/${total}`,
+        hint: 'Пинг видели у Озера Пикселей (на востоке). Бей вирусов, собирай пакеты, прыгай по грибам на платформы!',
+      })
+    }
+  }
+
+  /** вирусы «просыпаются», когда герой подходит, и засыпают вдали — так карта остаётся лёгкой даже на телефоне */
+  private updateWild(dt: number) {
+    const w = this.wild
+    if (!w || this.level !== 'greennet') return
+    const P = this.pos
+    const ok = this.mode === 'play' && !this.dead && !this.seq && !this.cut && !this.dialog && !this.teleporting
+    for (const s of w.slots) {
+      if (s.dead) continue
+      const d = Math.hypot(s.spot.x - P.x, s.spot.z - P.z)
+      if (!s.mob) {
+        if (d < 74) {
+          const v = new VirusMob(new THREE.Vector3(s.spot.x, s.spot.y, s.spot.z), this.virusHooks)
+          v.addTo(this.world.group)
+          this.world.colliders.push(v.collider)
+          v.appearNow()
+          s.mob = v
+          this.viruses.push(v)
+        }
+        continue
+      }
+      if (s.mob.state === 'hidden' && d < 74) s.mob.appearNow()
+      else if (d > 100 && s.mob.state === 'idle') s.mob.hide()
+      // далёкие вирусы не рисуем (их всё равно не разглядеть): экономим draw call'ы
+      else if (s.mob.alive && s.mob.state !== 'spawn') s.mob.root.visible = d < 62
+    }
+    for (const s of w.slots) {
+      const v = s.mob
+      if (!v || s.dead) continue
+      v.update(dt, this.time, P, ok && Math.abs(P.y - v.y) < 4.6, s.arena)
+    }
+  }
+
+  private onWildKilled(v?: VirusMob) {
+    const w = this.wild
+    if (!w) return
+    w.killed++
+    const slot = w.slots.find((s) => s.mob === v)
+    if (slot) slot.dead = true
+    if (v) this.world.dropBits?.(v.x, v.y + 1.0, v.z, 4)
+    this.audio.star()
+    this.setWildObjective()
+    if (w.killed === 1) this.cb.onToast('Вирус побеждён! Из него высыпались пакеты данных 📦', 3000)
+    else if (w.killed % 10 === 0) this.cb.onToast(`Побеждено вирусов: ${w.killed} из ${w.slots.length}`, 2600)
+  }
+
   // ---------- вирусы и урон
-  private onVirusKilled() {
+  private onVirusKilled(v?: VirusMob) {
     const tr = this.tr
-    if (!tr) return
+    if (!tr) {
+      this.onWildKilled(v)
+      return
+    }
     tr.killed++
     this.audio.star()
     this.setObjective()
@@ -4057,12 +4172,17 @@ export class Game {
   private onVirusZap(v: VirusMob) {
     this.shake = Math.max(this.shake, 0.28)
     const P = this.pos
-    if (this.dead || this.seq || this.hurtT > 0 || !this.tr) return
+    if (this.dead || this.seq || this.hurtT > 0 || !this.hpState()) return
     if (Math.hypot(P.x - v.x, P.z - v.z) < VIRUS.R && P.y < v.y + 2.4) this.hurtPlayer(v.x, v.z)
   }
 
+  /** здоровье героя: на тропе Филина и в Зелёной сети */
+  private hpState(): { hp: number } | null {
+    return this.tr ?? this.wild
+  }
+
   private hurtPlayer(fx: number, fz: number) {
-    const tr = this.tr
+    const tr = this.hpState()
     if (!tr || this.dead) return
     const p = this.pos
     tr.hp -= 1
@@ -4232,6 +4352,7 @@ export class Game {
     // механика уровня (платформы) — до физики героя
     this.world.tick?.(this.time, dt)
     this.updateTrailFlow(dt)
+    this.updateWild(dt)
     this.updateQuake(dt)
     this.playerFx.update(dt)
 
@@ -4298,6 +4419,16 @@ export class Game {
             this.world.activateCheckpoint(i)
             this.particles.burst(this.pos.x, this.pos.y + 1, this.pos.z, 20, 4, [0x59e0ff, 0x59ffb0], 0.2, 0.9, 4, -5)
           }
+        }
+      } else if (this.world.wild && this.level === 'greennet' && this.grounded) {
+        const idx = this.world.wild.cpCheck(this.pos)
+        if (idx >= 0 && idx !== this.checkpoint) {
+          this.checkpoint = idx
+          this.cb.onToast(`Маяк: ${this.world.wild.cpNames[idx]}`, 2200)
+          this.audio.star()
+          this.haptics.checkpoint()
+          this.world.activateCheckpoint(idx)
+          this.particles.burst(this.pos.x, this.pos.y + 1, this.pos.z, 24, 4, [0xffd84a, 0x59ffc8, 0xffffff], 0.2, 0.9, 4, -5)
         }
       } else if (this.world.trail && this.grounded) {
         const idx = this.world.trail.cpCheck(this.pos)

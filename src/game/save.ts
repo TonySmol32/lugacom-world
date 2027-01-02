@@ -20,13 +20,15 @@ export interface SaveData {
   owlTold: boolean
   /** Лугаком уже побывал в Зелёной сети (первый мир, открытый через компьютер на ярмарке) */
   greenNet: boolean
+  /** Ёж Кеш уже рассказал про вирусов и лягушку Пинг */
+  keshTold: boolean
   /** уведомление «Ящик разбит!» уже показывали (показываем только в самый первый раз) */
   crateHint: boolean
 }
 
 const KEY = 'lugacom-world-save'
 
-export const freshSave = (): SaveData => ({ v: 1, packets: 0, tutorialDone: false, quest: 0, keys: 0, cake: false, abducted: false, owlTold: false, greenNet: false, crateHint: false })
+export const freshSave = (): SaveData => ({ v: 1, packets: 0, tutorialDone: false, quest: 0, keys: 0, cake: false, abducted: false, owlTold: false, greenNet: false, keshTold: false, crateHint: false })
 
 export function loadSave(): SaveData {
   try {
@@ -43,6 +45,7 @@ export function loadSave(): SaveData {
       abducted: !!d.abducted,
       owlTold: !!d.owlTold,
       greenNet: !!d.greenNet,
+      keshTold: !!d.keshTold,
       crateHint: !!d.crateHint,
     }
   } catch {

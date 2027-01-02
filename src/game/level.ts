@@ -116,7 +116,7 @@ export interface Collider {
   mob?: unknown
 }
 
-/** 'greennet' — Зелёная сеть: глобальная локация (пока заглушка, см. greenNet.ts) */
+/** 'greennet' — Зелёная сеть: большая открытая глобальная локация (см. greenNet.ts) */
 export type LevelId = 'forest' | 'fair' | 'trail' | 'greennet'
 
 export interface CrateHit {
@@ -187,6 +187,22 @@ export interface World {
   onBounce?: (c: Collider, power: number, px: number, pz: number) => void
   /** всё, что нужно сюжетному уровню «Тропа Филина» */
   trail?: TrailApi
+  /** дикие вирусы и точки сохранения (только Зелёная сеть) */
+  wild?: WildApi
+  /** выпустить пакеты данных веером из точки (победа над вирусом) */
+  dropBits?: (x: number, y: number, z: number, n: number) => void
+}
+
+/** Глобальная локация: вирусы разбросаны по карте, а точки сохранения — маяки */
+export interface WildApi {
+  /** гнёзда вирусов: точка на земле и радиус, в котором вирус бродит */
+  viruses: { x: number; y: number; z: number; zone: number }[]
+  /** индекс маяка, рядом с которым стоит герой (или -1) */
+  cpCheck: (p: THREE.Vector3) => number
+  /** названия маяков (0 — точка входа) */
+  cpNames: string[]
+  /** центр маяка — для подсветки */
+  cpPos: THREE.Vector3[]
 }
 
 // ---------------------------------------------------------------- текстуры

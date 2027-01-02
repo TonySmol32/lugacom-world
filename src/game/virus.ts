@@ -85,15 +85,27 @@ export function buildVirusModel(opts: { fog?: boolean; glow?: number } = {}): Vi
   spikes.add(new THREE.Mesh(mergeGeometries(tipGeos)!, new THREE.MeshBasicMaterial({ color: 0xff7ad9, fog })))
 
   // лицо
-  const eyeW = new THREE.MeshBasicMaterial({ color: 0xffffff, fog })
   const dark = new THREE.MeshBasicMaterial({ color: 0x160a26, fog })
   const pupils: THREE.Mesh[] = []
   const brows: THREE.Mesh[] = []
+  const faceGeos: THREE.BufferGeometry[] = []
+  const faceAdd = (g: THREE.BufferGeometry, x: number, y: number, z: number, sx: number, sy: number, sz: number, hex: number) => {
+    g.scale(sx, sy, sz)
+    g.translate(x, y, z)
+    const ng = g.toNonIndexed()
+    const n = ng.getAttribute('position').count
+    const c = new THREE.Color(hex)
+    const arr = new Float32Array(n * 3)
+    for (let i = 0; i < n; i++) {
+      arr[i * 3] = c.r
+      arr[i * 3 + 1] = c.g
+      arr[i * 3 + 2] = c.b
+    }
+    ng.setAttribute('color', new THREE.BufferAttribute(arr, 3))
+    faceGeos.push(ng)
+  }
   for (const sx of [-1, 1]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.17, 10, 8), eyeW)
-    eye.position.set(sx * 0.24, 0.14, 0.5)
-    eye.scale.set(1, 1.15, 0.6)
-    body.add(eye)
+    faceAdd(new THREE.SphereGeometry(0.17, 10, 8), sx * 0.24, 0.14, 0.5, 1, 1.15, 0.6, 0xffffff)
     const pu = new THREE.Mesh(new THREE.SphereGeometry(0.085, 8, 6), dark)
     pu.position.set(sx * 0.24, 0.12, 0.58)
     pu.scale.z = 0.5
@@ -106,14 +118,11 @@ export function buildVirusModel(opts: { fog?: boolean; glow?: number } = {}): Vi
     brows.push(brow)
   }
   // зубастый рот
-  const mouth = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.06), dark)
-  mouth.position.set(0, -0.2, 0.56)
-  body.add(mouth)
-  for (let i = 0; i < 4; i++) {
-    const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.07, 0.05), eyeW)
-    tooth.position.set(-0.15 + i * 0.1, i % 2 ? -0.16 : -0.24, 0.6)
-    body.add(tooth)
-  }
+  faceAdd(new THREE.BoxGeometry(0.42, 0.14, 0.06), 0, -0.2, 0.56, 1, 1, 1, 0x160a26)
+  for (let i = 0; i < 4; i++) faceAdd(new THREE.BoxGeometry(0.07, 0.07, 0.05), -0.15 + i * 0.1, i % 2 ? -0.16 : -0.24, 0.6, 1, 1, 1, 0xffffff)
+  // неподвижные части лица — одним мешем (меньше draw call'ов: на карте Зелёной сети вирусов много)
+  const faceMesh = new THREE.Mesh(mergeGeometries(faceGeos)!, new THREE.MeshBasicMaterial({ vertexColors: true, fog }))
+  body.add(faceMesh)
 
   // короткие лапки — «ползёт»
   const legs: THREE.Mesh[] = []
